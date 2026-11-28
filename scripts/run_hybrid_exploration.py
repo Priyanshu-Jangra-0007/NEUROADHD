@@ -57,7 +57,10 @@ from scripts.run_exploratory import (
     LabelFreeInputs,
     _apply_ols_motion_residualization,
     _fast_binary_roc_auc,
+    _fast_geometric_mean,
     _fit_ols_motion_residualization,
+    _map_eigenvalues,
+    _project_covariances_to_tangent,
     _select_k100_indices,
     build_cohorts,
     enforce_exploratory_guards,
@@ -65,7 +68,6 @@ from scripts.run_exploratory import (
     load_labels_last,
     paired_bootstrap_auc_diff,
     precompute_subject_covariances,
-    precompute_tangent_cache,
     run_preflight,
     stratified_bootstrap_ci,
     write_results_once,
@@ -555,6 +557,25 @@ def _paired_bootstrap_vs_cov(
     }
 
 
+def _compute_fold_tangent_whitenings(
+    covs: np.ndarray,
+    institutions: np.ndarray,
+    subsets: Sequence[frozenset],
+) -> Dict[frozenset, np.ndarray]:
+    """
+    Fit Riemannian Fréchet reference mean and inverse-sqrt whitening matrix strictly
+    on each training-institution subset (zero held-out rows participate).
+    """
+    whitenings: Dict[frozenset, np.ndarray] = {}
+    for tr_sites in subsets:
+        if not tr_sites:
+            continue
+        mask = np.isin(institutions, list(tr_sites))
+        gmean = _fast_geometric_mean(covs[mask], max_iter=30, tol=1e-7)
+        whitenings[tr_sites] = _map_eigenvalues(lambda x: 1.0 / np.sqrt(x), gmean)
+    return whitenings
+
+
 def _fit_predict_split_candidates(
     tr_idx: np.ndarray,
     te_idx: np.ndarray,
@@ -563,14 +584,16 @@ def _fit_predict_split_candidates(
     graph_deg_all: np.ndarray,
     motion_all: np.ndarray,
     agesex_all: np.ndarray,
-    tangent_proj_all: Optional[np.ndarray],
+    covs_all: Optional[np.ndarray],
+    tangent_whitening: Optional[np.ndarray],
     failing_config_ids: Set[str],
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Dict[str, str]]:
     """
-    Fit all 3 baselines and all 24 base configs strictly on `tr_idx` and predict on `te_idx`.
-    Caches per-representation transforms within this single split to avoid duplicate work.
+    Fit all 3 baselines and all base configs strictly on `tr_idx` and predict on `te_idx`.
+    Projects `covs_all[tr_idx]` and `covs_all[te_idx]` separately through the training-fitted
+    Fréchet whitening matrix so held-out rows never touch training projections.
     """
     y_tr = y_all[tr_idx]
     min_cnt_tr = int(np.min(np.bincount(y_tr.astype(np.int64), minlength=2)))
@@ -597,8 +620,14 @@ def _fit_predict_split_candidates(
             continue
         try:
             if rep_kind not in rep_cache:
-                t_tr = tangent_proj_all[tr_idx] if tangent_proj_all is not None else None
-                t_te = tangent_proj_all[te_idx] if tangent_proj_all is not None else None
+                t_tr: Optional[np.ndarray] = None
+                t_te: Optional[np.ndarray] = None
+                if rep_kind == "tangent_k100" and covs_all is not None and tangent_whitening is not None:
+                    t_tr = _project_covariances_to_tangent(covs_all[tr_idx], tangent_whitening)
+                    t_te = _project_covariances_to_tangent(covs_all[te_idx], tangent_whitening)
+                    if trace is not None:
+                        trace["tangent_whitening"] = np.array(tangent_whitening, copy=True)
+                        trace["tangent_tr_proj"] = np.array(t_tr, copy=True)
                 rep_cache[rep_kind] = extract_representation_for_split(
                     rep_kind=rep_kind,
                     X_edges_tr=pearson_edges_all[tr_idx],
@@ -766,9 +795,11 @@ def run_nested_cohort_evaluation(
     n_subj = len(y)
     graph_deg_all = compute_graph_node_degrees(cohort.pearson_z_edges)
 
-    # Precompute 15-subset tangent space cache cleanly if timeseries are available
+    # Precompute per-subject Ledoit-Wolf covariances (each matrix uses ONLY that subject's
+    # timeseries) and per-fold Fréchet reference whitening matrices strictly on training sites.
     t_tan0 = time.perf_counter()
-    tangent_cache: Dict[frozenset, np.ndarray] = {}
+    covs: Optional[np.ndarray] = None
+    tangent_whitenings: Dict[frozenset, np.ndarray] = {}
     if cohort.timeseries_list:
         needed_subsets: List[frozenset] = []
         site_set = frozenset(unique_sites)
@@ -779,12 +810,10 @@ def run_nested_cohort_evaluation(
                 needed_subsets.append(tr_sites - {inner_s})
         unique_subsets = list(dict.fromkeys(needed_subsets))
         covs = subject_covs if subject_covs is not None else precompute_subject_covariances(cohort.timeseries_list)
-        tangent_cache = precompute_tangent_cache(
-            timeseries_list=cohort.timeseries_list,
+        tangent_whitenings = _compute_fold_tangent_whitenings(
+            covs=covs,
             institutions=inst,
             subsets=unique_subsets,
-            subject_covs=covs,
-            n_workers=1,
         )
     tangent_sec = round(time.perf_counter() - t_tan0, 3)
 
@@ -826,7 +855,6 @@ def run_nested_cohort_evaluation(
             in_val_idx = train_idx[in_val_mask]
             in_tr_idx = train_idx[~in_val_mask]
             in_key = frozenset(tr_sites) - {inner_site}
-            t_proj = tangent_cache.get(in_key)
             b_in, c_in, err_in = _fit_predict_split_candidates(
                 tr_idx=in_tr_idx,
                 te_idx=in_val_idx,
@@ -835,7 +863,8 @@ def run_nested_cohort_evaluation(
                 graph_deg_all=graph_deg_all,
                 motion_all=cohort.motion_covariates,
                 agesex_all=cohort.age_sex_covariates,
-                tangent_proj_all=t_proj,
+                covs_all=covs,
+                tangent_whitening=tangent_whitenings.get(in_key),
                 failing_config_ids=inner_bad_base,
                 seed=seed,
                 trace=fold_trace.setdefault("inner_splits", {}).setdefault(inner_site, {}) if fold_trace is not None else None,
@@ -865,7 +894,8 @@ def run_nested_cohort_evaluation(
             graph_deg_all=graph_deg_all,
             motion_all=cohort.motion_covariates,
             agesex_all=cohort.age_sex_covariates,
-            tangent_proj_all=tangent_cache.get(out_key),
+            covs_all=covs,
+            tangent_whitening=tangent_whitenings.get(out_key),
             failing_config_ids=set(all_base_ids) - set(valid_base_ids),
             seed=seed,
             trace=fold_trace.setdefault("outer_fit", {}) if fold_trace is not None else None,
@@ -965,7 +995,7 @@ def run_nested_cohort_evaluation(
     nested_loio_sec = round(time.perf_counter() - t0 - tangent_sec, 3)
 
     # Free tangent cache after outer folds complete
-    del tangent_cache
+    del tangent_whitenings, covs
     gc.collect()
 
     # 5. Compute pooled and per-institution bootstrap metrics + paired diffs vs motion_age_sex

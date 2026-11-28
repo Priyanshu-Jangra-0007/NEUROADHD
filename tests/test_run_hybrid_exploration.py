@@ -160,10 +160,13 @@ class TestRunHybridExploration(unittest.TestCase):
             fa_clean["selected_overall_threshold"], fa_corr["selected_overall_threshold"]
         )
 
-        # Check outer_fit PCA, scalers, selected features, OLS coeffs, and resampled arrays
+        # Check outer_fit tangent reference, training tangent projections, PCA, scalers,
+        # selected features, OLS coeffs, and resampled arrays (and verify inner_splits too!)
         out_c = fa_clean["outer_fit"]
         out_x = fa_corr["outer_fit"]
         for arr_key in (
+            "tangent_whitening",
+            "tangent_tr_proj",
             "graph_deg_scaler_mean",
             "graph_deg_scaler_scale",
             "pca_30_scaler_mean",
@@ -177,6 +180,18 @@ class TestRunHybridExploration(unittest.TestCase):
             "resid_k100_indices",
         ):
             np.testing.assert_array_equal(out_c[arr_key], out_x[arr_key])
+
+        for inner_site in fa_clean["inner_splits"]:
+            in_c = fa_clean["inner_splits"][inner_site]
+            in_x = fa_corr["inner_splits"][inner_site]
+            for arr_key in (
+                "tangent_whitening",
+                "tangent_tr_proj",
+                "resid_ols_coeffs",
+                "pca_30_components",
+                "pearson_k100_indices",
+            ):
+                np.testing.assert_array_equal(in_c[arr_key], in_x[arr_key])
 
         for resamp_cfg in ("HYB_04", "HYB_06", "HYB_07", "HYB_09"):
             if resamp_cfg in out_c.get("configs", {}):
