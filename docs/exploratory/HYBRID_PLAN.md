@@ -1,0 +1,143 @@
+# Exploratory Hybrid & Class-Balanced Modeling Protocol (`HYBRID_PLAN.md`)
+
+> [!WARNING]
+> **STRICTLY EXPLORATORY FOLLOW-UP — NO CONFIRMATORY CLAIMS**  
+> This experiment is **purely exploratory**: **NYU was scored once in Study 2 and is no longer sealed**, and the outcomes of both Study 2 (`Section 8.1 not met; sealed NYU Inconclusive Zone`) and Study 2b (`"no evidence of incremental connectivity signal in this design"`, OSF [https://osf.io/eqcsb](https://osf.io/eqcsb)) are already known.  
+> Any positive signal observed here is strictly a **hypothesis for a new, untouched external cohort**, **not** a confirmatory finding, and **must never be placed on the production dashboard without an explicit exploratory label**.
+
+---
+
+## 1. Research Question
+
+Can multi-model / hybrid connectivity pipelines combined with class-balancing techniques improve **held-out-institution accuracy, balanced accuracy, and ROC-AUC** on the primary clean 5-site cohort (**$N = 564$**; **$N = 620$** as sensitivity), beyond:
+1. The **`motion + age + sex` covariate baseline** (Study 2b pooled LOIO ROC-AUC **`0.6487`** / **`~0.649`** on $N = 564$), and
+2. The **majority-class dummy baseline accuracy** (**`56.9%`** [`321 / 564`] on $N = 564$; **`54.8%`** [`340 / 620`] on $N = 620$)?
+
+---
+
+## 2. Cohorts & Baselines
+
+Reuses the exact label-free Athena CC200 cache (`NeuroADHD/data/athena/features/exploratory_label_free_cache.npz`) and cohort definitions from `scripts/run_exploratory.py` (`rest_1` only):
+- **Primary Cohort ($N = 564$):** Quality-controlled cohort after Study 2 Section 5.3 FD exclusion (Peking `189`, KKI `79`, NeuroIMAGE `42`, OHSU `58`, NYU `196`; `321` TDC / `243` ADHD; **majority-class accuracy = `56.91%`**).
+- **Sensitivity Cohort ($N = 620$):** Full scanned cohort without motion exclusion (Peking `194`, KKI `83`, NeuroIMAGE `48`, OHSU `79`, NYU `216`; `340` TDC / `280` ADHD; **majority-class accuracy = `54.84%`**).
+- **Non-Imaging Baselines (Evaluated on Identical Outer LOIO Folds):**
+  - Majority-class dummy baseline (`56.91%` / `54.84%`, AUC `0.5000`)
+  - Motion-only Logistic Regression (`[mean_fd_mm, max_disp_mm]`)
+  - Age/Sex Logistic Regression (`[age, sex]`, in-fold median-imputed + scaled)
+  - Primary covariate baseline: Motion + Age + Sex Logistic Regression (`[mean_fd_mm, max_disp_mm, age, sex]`)
+
+---
+
+## 3. Nested Leave-One-Institution-Out (LOIO) Design
+
+To prevent hyperparameter-selection optimism ("winner's curse") and threshold overfitting:
+
+1. **Outer Loop (5 Outer Folds):** Each of the 5 institutions (KKI, NeuroIMAGE, OHSU, Peking, NYU) is held out once as the outer test set $S_{\text{outer}}$; the remaining 4 institutions form $S_{\text{train}}$.
+2. **Inner Loop (4 Inner Folds Inside Each $S_{\text{train}}$):** Inside $S_{\text{train}}$, leave-one-institution-out CV across the 4 training institutions produces strict out-of-fold (OOF) probability predictions for every base configuration in the fixed budget.
+3. **Strict Label-Isolation Boundary:** Every transformation that inspects training features or labels is fitted **strictly inside the inner training set (for inner OOF predictions) and strictly inside $S_{\text{train}}$ (for outer $S_{\text{outer}}$ predictions)**—**never** touching held-out inner validation rows or outer test rows:
+   - `SimpleImputer(strategy="median")` and `StandardScaler()`
+   - OLS motion residualization coefficients (`[1, mean_fd_mm, max_disp_mm]`)
+   - Riemannian tangent space Fréchet geometric mean $\bar{\Sigma}$ (Ledoit-Wolf covariances precomputed per subject without labels; Fréchet mean fitted only on training folds across the 15 unique 3- and 4-site subsets)
+   - `SelectKBest(f_classif, k=100)` ANOVA edge selection
+   - `PCA(n_components=30 or 60, random_state=42)` fit on standardized training edges
+   - Class balancing / resampling (`SMOTE`, `BorderlineSMOTE`, `ADASYN`, `RandomUnderSampler`) — applied **ONLY after dimension reduction (`30`, `60`, `100`, or `190` dims; never on `17,955` raw edges)**, ONLY on training fold rows, and **never on held-out folds**
+   - Stacking logistic meta-learners (`LogisticRegression(C=1.0, class_weight="balanced", random_state=42)`) fitted strictly on inner OOF probabilities (and inner 4-fold cross-fitted OOF meta-probabilities for threshold selection)
+   - **Decision threshold $\tau^* \in [0.05, 0.95]$** (`0.01` step): chosen strictly from **inner OOF predictions** maximizing inner OOF balanced accuracy (tie-break: closest to `0.50`). No outer test labels ever influence $\tau^*$.
+4. **Configuration Selection Inside Each Outer Fold:**
+   - The overall outer-nested winner (`NESTED_OVERALL`) selects the candidate from the full `24 + 6 = 30`-candidate budget achieving the highest **inner OOF ROC-AUC** (tie-break: inner OOF balanced accuracy, then canonical ID), applies its $S_{\text{train}}$-fitted pipeline and inner-selected $\tau^*_k$ to $S_{\text{outer}}$, and pools the 5 outer fold predictions.
+   - For diagnostic comparison, a connectivity-only outer-nested winner (`NESTED_CONN_ONLY`, selecting across the `24` base configs + `ENS_01..03`) is also reported alongside all individual configurations evaluated under the exact same outer LOIO protocol.
+
+---
+
+## 4. Explicit Fixed Budget (`24` Base Configs $\le 30$ + `6` Hybrids $\le 6$)
+
+Zero free hyperparameter grids. Every candidate uses `random_state = 42`.
+
+### 4.1 Feature Representations (6 Types)
+1. `pearson_k100`: Fisher-$z$ Pearson upper-triangle edges ($17,955$) $\to$ in-fold `SelectKBest(f_classif, k=100)` ($100$ features)
+2. `graph_deg`: Node-level graph features — signed weighted nodal degree (row-mean Fisher-$z$ connectivity to the $K-1=189$ other CC200 ROIs per node; $190$ features, label-free, avoids $17,955$-edge noise)
+3. `pca_30`: Standardized Pearson Fisher-$z$ edges $\to$ in-fold `PCA(n_components=30)` ($30$ features)
+4. `pca_60`: Standardized Pearson Fisher-$z$ edges $\to$ in-fold `PCA(n_components=60)` ($60$ features)
+5. `tangent_k100`: Ledoit-Wolf shrinkage covariance $\to$ in-fold Fréchet mean tangent projection ($18,145$) $\to$ `SelectKBest(f_classif, k=100)` ($100$ features)
+6. `resid_k100`: Motion-residualized Fisher-$z$ edges (in-fold OLS against `[mean_fd_mm, max_disp_mm]`) $\to$ `SelectKBest(f_classif, k=100)` ($100$ features)
+
+### 4.2 Learners (6 Model Families)
+- `l2_lr`: `LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000, random_state=42)`
+- `enet_lr`: `LogisticRegression(C=1.0, l1_ratio=0.5, solver="saga", max_iter=1500, random_state=42)` (Elastic-Net via `l1_ratio=0.5` in scikit-learn 1.9+)
+- `linear_svm`: `CalibratedClassifierCV(LinearSVC(C=1.0, dual="auto", max_iter=3000, random_state=42), method="sigmoid", cv=3)` (Platt calibration on training data only)
+- `rf`: `RandomForestClassifier(n_estimators=50, max_depth=3, max_features="sqrt", random_state=42, n_jobs=1)`
+- `et`: `ExtraTreesClassifier(n_estimators=100, max_depth=5, random_state=42, n_jobs=1)`
+- `hgb`: `HistGradientBoostingClassifier(max_iter=100, max_depth=3, learning_rate=0.05, l2_regularization=1.0, random_state=42)`
+
+### 4.3 Balancing Strategies (6 Modes)
+- `none`, `class_weight` (`class_weight="balanced"`), `smote` (`SMOTE`), `borderline_smote` (`BorderlineSMOTE`), `adasyn` (`ADASYN`, falling back to unchanged `(X_tr, y_tr)` if ADASYN raises `"No samples will be generated"` on balanced sub-folds), and `rus` (`RandomUnderSampler`). All synthetic/undersampling methods act exclusively post-dimension-reduction on training folds.
+
+### 4.4 The 24 Pre-Declared Base Configurations (`HYB_01`–`HYB_24`)
+
+Selected systematically to pair low-dimensional global/nodal features (`graph_deg`, `pca_30`, `pca_60`) with regularized linear/tree learners and synthetic/undersampling balancing, alongside univariate `k=100` reductions for `pearson`, `tangent`, and `motion_residualized` spaces:
+
+| ID | Representation | Learner | Balancing | Rationale |
+| :--- | :--- | :--- | :--- | :--- |
+| `HYB_01` | `graph_deg` (`190`) | `l2_lr` | `class_weight` | Low-dim nodal connectivity baseline |
+| `HYB_02` | `graph_deg` (`190`) | `rf` | `smote` | Nonlinear nodal hubs + SMOTE (`190`d) |
+| `HYB_03` | `graph_deg` (`190`) | `hgb` | `none` | Unweighted gradient-boosted nodal degrees |
+| `HYB_04` | `graph_deg` (`190`) | `enet_lr` | `rus` | Sparse/dense linear nodal model + undersampling |
+| `HYB_05` | `pca_30` (`30`) | `l2_lr` | `none` | Unbalanced linear on top 30 connectivity PCs |
+| `HYB_06` | `pca_30` (`30`) | `l2_lr` | `smote` | Linear + SMOTE in dense 30-PC manifold |
+| `HYB_07` | `pca_30` (`30`) | `enet_lr` | `borderline_smote` | Elastic-Net + boundary oversampling (30 PCs) |
+| `HYB_08` | `pca_30` (`30`) | `linear_svm` | `class_weight` | Platt-calibrated SVM on 30 PCs |
+| `HYB_09` | `pca_60` (`60`) | `et` | `adasyn` | Randomized trees + ADASYN on 60 PCs |
+| `HYB_10` | `pca_60` (`60`) | `hgb` | `class_weight` | Balanced gradient boosting on 60 PCs |
+| `HYB_11` | `pearson_k100` (`100`) | `rf` | `class_weight` | Locked Study 1/2 RF reference |
+| `HYB_12` | `pearson_k100` (`100`) | `l2_lr` | `class_weight` | Linear comparator on top-100 Fisher-$z$ edges |
+| `HYB_13` | `pearson_k100` (`100`) | `enet_lr` | `smote` | Elastic-Net + SMOTE post-ANOVA (`k=100`) |
+| `HYB_14` | `pearson_k100` (`100`) | `linear_svm` | `borderline_smote` | Platt SVM + BorderlineSMOTE post-ANOVA |
+| `HYB_15` | `pearson_k100` (`100`) | `et` | `rus` | ExtraTrees + RandomUnderSampler post-ANOVA |
+| `HYB_16` | `pearson_k100` (`100`) | `hgb` | `smote` | HistGradientBoosting + SMOTE post-ANOVA |
+| `HYB_17` | `tangent_k100` (`100`) | `l2_lr` | `class_weight` | Riemannian tangent linear baseline |
+| `HYB_18` | `tangent_k100` (`100`) | `enet_lr` | `smote` | Tangent Elastic-Net + SMOTE post-`k=100` |
+| `HYB_19` | `tangent_k100` (`100`) | `linear_svm` | `class_weight` | Tangent Platt SVM |
+| `HYB_20` | `tangent_k100` (`100`) | `et` | `borderline_smote` | Tangent ExtraTrees + BorderlineSMOTE |
+| `HYB_21` | `resid_k100` (`100`) | `rf` | `class_weight` | Study 2b `CFG_09` residualized RF reference |
+| `HYB_22` | `resid_k100` (`100`) | `l2_lr` | `class_weight` | Motion-deconfounded linear model |
+| `HYB_23` | `resid_k100` (`100`) | `hgb` | `adasyn` | Deconfounded HistGB + ADASYN post-`k=100` |
+| `HYB_24` | `resid_k100` (`100`) | `linear_svm` | `rus` | Deconfounded Platt SVM + undersampling |
+
+### 4.5 The 6 Pre-Declared Hybrid Ensembles (`ENS_01`–`ENS_06`)
+
+All meta-learners (`ENS_03`–`ENS_06`) use `LogisticRegression(C=1.0, class_weight="balanced", random_state=42)` fitted strictly on inner 4-fold OOF probabilities inside $S_{\text{train}}$ (using nested 4-fold inner cross-fitting of the meta-learner to select $\tau^*$), never touching outer test data:
+1. `ENS_01`: **Soft Voting (Connectivity Diverse Fixed Set)** — equal-weight probability average across `[HYB_01, HYB_06, HYB_11, HYB_17, HYB_21]`.
+2. `ENS_02`: **Soft Voting (Connectivity Top-3 Inner OOF)** — equal-weight probability average of the top 3 non-failed connectivity base configs selected strictly on inner OOF AUC inside $S_{\text{train}}$.
+3. `ENS_03`: **Stacking Meta-Learner (Connectivity Only)** — logistic meta-learner fit on inner OOF probabilities of `[HYB_01, HYB_06, HYB_11, HYB_14, HYB_17, HYB_21]`.
+4. `ENS_04`: **Late Fusion (Best Inner Connectivity + Combined Covariate Model)** — 2-feature logistic meta-learner on `[p_motion_age_sex, p_best_conn_base]`.
+5. `ENS_05`: **Stacking Including Combined Covariates** — logistic meta-learner on inner OOF probabilities from `[p_motion_age_sex, HYB_01, HYB_06, HYB_11, HYB_17, HYB_21]`.
+6. `ENS_06`: **Stacking Including Separate Confound Models + Top-3 Connectivity** — logistic meta-learner on `[p_motion, p_age_sex, p_top3_conn_inner...]`.
+
+---
+
+## 5. Metrics & Pre-Declared "Improvement" Criterion
+
+### Reported Metrics (Pooled & Per-Institution, 95% Bootstrap CIs with $B_{\text{boot}} = 2,000$)
+- **ROC-AUC**
+- **Accuracy** (always reported side-by-side with the **majority-class accuracy**: `56.91%` on $N = 564$, `54.84%` on $N = 620$, plus each site's majority-class accuracy)
+- **Balanced Accuracy**, **Sensitivity**, **Specificity**
+- **Baselines:** `motion`, `age_sex`, `motion_age_sex`
+- **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline:** $\Delta\text{AUC}$, $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ (95% CIs on identical bootstrap resamples), plus $\text{Accuracy} - \text{Majority Accuracy}$ (95% bootstrap CI).
+
+### Pre-Declared Criterion for "Improvement" (Primary $N = 564$ Outer `NESTED_OVERALL`)
+Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if **both** hold simultaneously:
+1. Pooled outer ROC-AUC beats the `motion + age + sex` baseline with paired-bootstrap 95% CI **lower bound strictly $> 0$** (`ci_lo(AUC_nested - AUC_cov) > 0`), **AND**
+2. Pooled outer Accuracy beats the majority-class accuracy with bootstrap 95% CI **lower bound strictly $> \text{majority\_acc}$** (`ci_lo(ACC_nested) > majority_acc`).
+
+Otherwise, the mandatory outcome is: **`"no improvement over covariates in this design"`**.
+
+---
+
+## 6. Execution Controls, Failure Policy, Privacy & Runtime Budget
+
+- **Hard Guards (`scripts/run_hybrid_exploration.py`):** Refuses to read any diagnostic label (`DX`) unless `--execute-real` is passed AND annotated Git tag `hybrid-frozen` is an ancestor of `HEAD`. Labels are loaded **only last**, after all label-free inputs are loaded.
+- **Privacy:** Subject IDs are never printed to stdout, stderr, checkpoints, or JSON outputs.
+- **Stdout Contract:** Prints progress counters only (`[nested ...]`) to stdout during runs (never AUCs, accuracies, or labels).
+- **Write-Once Output & Null-Only Checkpointing:** Refuses to overwrite existing `--output` files; optional `--checkpoint` stores only permutation/bootstrap null progress (or completed outer-fold metadata without outer scores) for safe crash recovery.
+- **Failure Policy:** If a single configuration raises an error on a fold, catch cleanly, record `status = "failed"` with the exception message, exclude it from inner selection and ensemble inputs, and continue. If all candidates fail on a cohort/fold, raise `RuntimeError`.
+- **Resource Budget:** Configured for `--n-workers 1` on an `8 GiB` RAM host with runtime strictly bounded **$\le 4$ hours**.
