@@ -332,7 +332,62 @@ class TestRunHybridExploration(unittest.TestCase):
                 cwd=repo,
                 check=True,
             )
+            rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo, verify_hashes=False)
+
+    def test_execute_real_hash_check_refuses_mismatch_and_missing_proposal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+
+            files = {
+                "docs/exploratory/HYBRID_PLAN.md": "# plan v1\n",
+                "scripts/run_hybrid_exploration.py": "# runner v1\n",
+                "tests/test_run_hybrid_exploration.py": "# tests v1\n",
+            }
+            hashes = {}
+            for rel, content in files.items():
+                fp = repo / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(content, encoding="utf-8")
+                hashes[rel] = rhyb.compute_file_sha256(fp)
+
+            proposal = repo / "docs/exploratory/HYBRID_FREEZE_PROPOSAL.md"
+            proposal.write_text(
+                "| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `"
+                + hashes["docs/exploratory/HYBRID_PLAN.md"]
+                + "` |\n"
+                "| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `"
+                + hashes["scripts/run_hybrid_exploration.py"]
+                + "` |\n"
+                "| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `"
+                + hashes["tests/test_run_hybrid_exploration.py"]
+                + "` |\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "freeze files"], cwd=repo, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "tag", "-a", "hybrid-frozen", "-m", "freeze"], cwd=repo, check=True)
+
+            # Matching checksums + valid tag pass
+            verified = rhyb.verify_freeze_proposal_hashes(repo_root=repo)
+            self.assertEqual(verified, hashes)
             rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo)
+
+            # Modifying any one of the three files refuses --execute-real guard
+            for tampered_rel in rhyb.FROZEN_ARTIFACT_PATHS:
+                orig_text = (repo / tampered_rel).read_text(encoding="utf-8")
+                (repo / tampered_rel).write_text(orig_text + "# extra line\n", encoding="utf-8")
+                with self.assertRaises(RuntimeError) as ctx:
+                    rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo)
+                self.assertIn("SHA-256 checksum mismatch", str(ctx.exception))
+                (repo / tampered_rel).write_text(orig_text, encoding="utf-8")
+
+            # Missing freeze proposal also refuses
+            proposal.unlink()
+            with self.assertRaises(RuntimeError):
+                rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo)
 
     def test_stdout_progress_only_write_once_and_null_checkpoint(self) -> None:
         c564 = _make_synthetic_cohort(seed=51, n_per_site=26, signal_strength=0.6, name="primary_564")

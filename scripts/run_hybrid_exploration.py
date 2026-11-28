@@ -21,10 +21,12 @@ import argparse
 from collections import defaultdict
 from contextlib import redirect_stdout
 import gc
+import hashlib
 import io
 import json
 import math
 from pathlib import Path
+import re
 import resource
 import sys
 import time
@@ -80,6 +82,12 @@ from scripts.run_exploratory import (
 )
 
 REQUIRED_FREEZE_TAG = "hybrid-frozen"
+DEFAULT_FREEZE_PROPOSAL_PATH = Path("docs/exploratory/HYBRID_FREEZE_PROPOSAL.md")
+FROZEN_ARTIFACT_PATHS: Tuple[str, ...] = (
+    "docs/exploratory/HYBRID_PLAN.md",
+    "scripts/run_hybrid_exploration.py",
+    "tests/test_run_hybrid_exploration.py",
+)
 MAX_RESAMPLING_DIM = 500
 STRICT_FD_CUTOFF_MM = 0.20
 THRESHOLD_GRID = np.round(np.linspace(0.05, 0.95, 91), 4)
@@ -144,6 +152,64 @@ assert len(BASE_CONFIGS) <= 32, "Declared fixed budget: 32 base configurations"
 assert len(ENSEMBLE_CONFIGS) <= 6, "Budget limit: <= 6 hybrid ensembles"
 
 
+def compute_file_sha256(path: Path) -> str:
+    """Compute lowercase SHA-256 hex digest of a file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def parse_freeze_proposal_hashes(proposal_path: Path) -> Dict[str, str]:
+    """Parse expected SHA-256 digests for the three frozen artifacts from HYBRID_FREEZE_PROPOSAL.md."""
+    if not proposal_path.exists():
+        raise RuntimeError(f"Freeze proposal file not found: {proposal_path}")
+    text = proposal_path.read_text(encoding="utf-8")
+    parsed: Dict[str, str] = {}
+    row_re = re.compile(r"`([^`]+)`[^|\n]*\|\s*`([0-9a-fA-F]{64})`")
+    for line in text.splitlines():
+        m = row_re.search(line)
+        if m:
+            rel_path, digest = m.group(1).strip(), m.group(2).strip().lower()
+            if rel_path in FROZEN_ARTIFACT_PATHS:
+                if rel_path in parsed and parsed[rel_path] != digest:
+                    raise RuntimeError(
+                        f"Conflicting SHA-256 entries for {rel_path} in {proposal_path}"
+                    )
+                parsed[rel_path] = digest
+    missing = [p for p in FROZEN_ARTIFACT_PATHS if p not in parsed]
+    if missing:
+        raise RuntimeError(
+            f"Missing SHA-256 checksum(s) in {proposal_path}: {', '.join(missing)}"
+        )
+    return parsed
+
+
+def verify_freeze_proposal_hashes(
+    proposal_path: Optional[Path] = None,
+    repo_root: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Verify current files match SHA-256 checksums declared in HYBRID_FREEZE_PROPOSAL.md."""
+    root = Path(repo_root) if repo_root is not None else Path(_REPO_ROOT)
+    prop = Path(proposal_path) if proposal_path is not None else DEFAULT_FREEZE_PROPOSAL_PATH
+    if not prop.is_absolute():
+        prop = root / prop
+    expected = parse_freeze_proposal_hashes(prop)
+    for rel_path in FROZEN_ARTIFACT_PATHS:
+        target = root / rel_path
+        if not target.exists():
+            raise RuntimeError(f"Frozen artifact missing for hash verification: {target}")
+        actual = compute_file_sha256(target)
+        if actual != expected[rel_path]:
+            raise RuntimeError(
+                f"SHA-256 checksum mismatch for {rel_path}: "
+                f"expected {expected[rel_path]}, got {actual}. "
+                "Refusing to run --execute-real until frozen hashes match HYBRID_FREEZE_PROPOSAL.md."
+            )
+    return expected
+
+
 def check_hybrid_freeze_tag(repo_root: Optional[Path] = None) -> bool:
     """Return True iff 'hybrid-frozen' exists and is an ancestor of HEAD."""
     try:
@@ -159,11 +225,15 @@ def enforce_hybrid_guards(
     execute_real: bool,
     tag_name: str = REQUIRED_FREEZE_TAG,
     repo_root: Optional[Path] = None,
+    proposal_path: Optional[Path] = None,
+    verify_hashes: bool = True,
 ) -> None:
-    """Refuse label access unless --execute-real and tag 'hybrid-frozen' are present."""
+    """Refuse label access unless --execute-real, 'hybrid-frozen' tag, and SHA-256 checksums pass."""
     enforce_exploratory_guards(
         execute_real=execute_real, tag_name=tag_name, repo_root=repo_root
     )
+    if verify_hashes:
+        verify_freeze_proposal_hashes(proposal_path=proposal_path, repo_root=repo_root)
 
 
 def compute_graph_node_degrees(pearson_z_edges: np.ndarray) -> np.ndarray:
