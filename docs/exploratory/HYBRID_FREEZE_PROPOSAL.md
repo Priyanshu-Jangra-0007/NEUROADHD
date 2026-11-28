@@ -12,7 +12,7 @@
 
 | Component | Path | SHA-256 Checksum |
 | :--- | :--- | :--- |
-| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `4564f92cfc78255ebbe9b53fd7afd12cf1c5329d8646cfd580746f0dfa26af9e` |
+| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `774614af7193e12468881eaca771681246e60cca92bee5a6ce6f9276a25a75a3` |
 | **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `db65dc924d1b671f0587ff831155eca0a93a23bb3b2e32aeaabfa15a4ec67450` |
 | **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `24a90e316c8020862bf62ba096c1bbcd823702076911e5a9dd8150ab6283531e` |
 
