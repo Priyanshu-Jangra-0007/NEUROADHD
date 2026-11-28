@@ -394,6 +394,40 @@ class TestRunHybridExploration(unittest.TestCase):
                 cohort=cohort, n_boot=10, seed=42, failing_config_ids=all_base, progress_fn=None
             )
 
+    def test_baselines_are_recomputed_on_outer_folds_not_hardcoded(self) -> None:
+        # Case 1: plant signal ONLY in motion covariates -> recomputed motion & motion+age+sex AUCs > 0.72
+        cohort_mot = _make_synthetic_cohort(seed=71, n_per_site=30, signal_strength=0.0, name="syn_mot_sig")
+        mot_with_sig = cohort_mot.motion_covariates.copy()
+        mot_with_sig[cohort_mot.labels == 1, 0] += 0.20
+        cohort_mot_sig = CohortData(
+            name="syn_mot_sig",
+            subject_ids=cohort_mot.subject_ids,
+            institutions=cohort_mot.institutions,
+            timeseries_list=cohort_mot.timeseries_list,
+            pearson_z_edges=cohort_mot.pearson_z_edges,
+            motion_covariates=mot_with_sig,
+            age_sex_covariates=cohort_mot.age_sex_covariates,
+            labels=cohort_mot.labels,
+        )
+        res_sig = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_mot_sig, n_boot=10, seed=42, progress_fn=None
+        )
+        # Case 2: unperturbed pure-noise covariates -> recomputed baselines remain near 0.50 (not 0.649)
+        res_null = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_mot, n_boot=10, seed=42, progress_fn=None
+        )
+        for bname in ("motion", "age_sex", "motion_age_sex"):
+            self.assertTrue(res_sig["baselines"][bname]["recomputed_in_fold"])
+            self.assertTrue(res_null["baselines"][bname]["recomputed_in_fold"])
+
+        self.assertGreater(res_sig["baselines"]["motion"]["pooled"]["roc_auc"], 0.75)
+        self.assertGreater(res_sig["baselines"]["motion_age_sex"]["pooled"]["roc_auc"], 0.75)
+        self.assertLess(res_null["baselines"]["motion_age_sex"]["pooled"]["roc_auc"], 0.63)
+        self.assertEqual(
+            res_null["historical_reference"]["study2b_n564_motion_age_sex_auc_display"], "0.649"
+        )
+        self.assertIn("Historical", res_null["historical_reference"]["label"])
+
 
 if __name__ == "__main__":
     unittest.main()

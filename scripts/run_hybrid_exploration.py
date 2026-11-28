@@ -76,6 +76,12 @@ from scripts.run_exploratory import (
 REQUIRED_FREEZE_TAG = "hybrid-frozen"
 MAX_RESAMPLING_DIM = 500
 THRESHOLD_GRID = np.round(np.linspace(0.05, 0.95, 91), 4)
+HISTORICAL_STUDY2B_REFERENCE: Dict[str, Any] = {
+    "label": "Historical Study 2b reference only (not used for baseline comparisons)",
+    "study2b_n564_motion_age_sex_auc_display": "0.649",
+    "study2b_n564_motion_age_sex_auc": 0.6487,
+    "study2b_n564_majority_acc_display": "56.9%",
+}
 
 # Explicit fixed budget: 24 base configurations (<= 30) + 6 hybrid ensembles (<= 6).
 BASE_CONFIGS: List[Tuple[str, str, str, str]] = [
@@ -1106,7 +1112,10 @@ def run_nested_cohort_evaluation(
         }
 
     baselines_summary = {
-        bname: _summarize_model(outer_probs[bname], outer_preds[bname])
+        bname: {
+            "recomputed_in_fold": True,
+            **_summarize_model(outer_probs[bname], outer_preds[bname]),
+        }
         for bname in ("motion", "age_sex", "motion_age_sex")
     }
     nested_overall_summary = _summarize_model(nested_overall_prob, nested_overall_pred)
@@ -1151,6 +1160,7 @@ def run_nested_cohort_evaluation(
         "n_tdc": int(np.sum(y == 0)),
         "n_adhd": int(np.sum(y == 1)),
         "majority_class_acc": maj_acc,
+        "historical_reference": dict(HISTORICAL_STUDY2B_REFERENCE),
         "baselines": baselines_summary,
         "nested_overall": {
             **nested_overall_summary,
