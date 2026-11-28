@@ -94,25 +94,39 @@ class TestRunHybridExploration(unittest.TestCase):
     def test_pure_null_nested_selection_removes_optimism_multiple_seeds(self) -> None:
         overall_aucs = []
         conn_aucs = []
-        for s in (101, 202, 303, 404):
+        non_nested_best_aucs = []
+        for s in range(2001, 2011):
             cohort = _make_synthetic_cohort(
-                seed=s, n_per_site=30, signal_strength=0.0, name=f"syn_null_{s}"
+                seed=s, n_per_site=60, n_rois=10, n_timepoints=25, signal_strength=0.0, name=f"syn_null_{s}"
             )
             res = rhyb.run_nested_cohort_evaluation(
                 cohort=cohort, n_boot=10, seed=42, progress_fn=None
             )
-            auc_ov = res["nested_overall"]["pooled"]["roc_auc"]
-            auc_co = res["nested_conn_only"]["pooled"]["roc_auc"]
-            self.assertGreater(auc_ov, 0.35)
-            self.assertLess(auc_ov, 0.65)
-            self.assertGreater(auc_co, 0.35)
-            self.assertLess(auc_co, 0.65)
+            auc_ov = float(res["nested_overall"]["pooled"]["roc_auc"])
+            auc_co = float(res["nested_conn_only"]["pooled"]["roc_auc"])
+            best_non_nested = max(
+                float(cinfo["pooled"]["roc_auc"])
+                for cinfo in res["candidates"].values()
+                if cinfo.get("status") == "ok"
+            )
+            self.assertLessEqual(auc_ov, 0.58, f"Seed {s} nested overall AUC {auc_ov:.4f} > 0.58")
+            self.assertLessEqual(auc_co, 0.58, f"Seed {s} nested conn-only AUC {auc_co:.4f} > 0.58")
             overall_aucs.append(auc_ov)
             conn_aucs.append(auc_co)
-        self.assertGreater(float(np.mean(overall_aucs)), 0.43)
-        self.assertLess(float(np.mean(overall_aucs)), 0.57)
-        self.assertGreater(float(np.mean(conn_aucs)), 0.43)
-        self.assertLess(float(np.mean(conn_aucs)), 0.57)
+            non_nested_best_aucs.append(best_non_nested)
+
+        nested_mean = float(np.mean(overall_aucs))
+        conn_mean = float(np.mean(conn_aucs))
+        non_nested_mean = float(np.mean(non_nested_best_aucs))
+        bias_gap = non_nested_mean - nested_mean
+        print(
+            f"[10-seed pure null] nested_overall_mean={nested_mean:.4f} "
+            f"(max={max(overall_aucs):.4f}), nested_conn_mean={conn_mean:.4f}, "
+            f"non_nested_best_mean={non_nested_mean:.4f}, selection_bias_gap={bias_gap:+.4f}"
+        )
+        self.assertLessEqual(nested_mean, 0.53)
+        self.assertLessEqual(conn_mean, 0.53)
+        self.assertGreaterEqual(bias_gap, 0.03)
 
     def test_corrupting_heldout_institution_changes_nothing_fitted(self) -> None:
         cohort_clean = _make_synthetic_cohort(seed=19, signal_strength=0.9, name="syn_leak")
