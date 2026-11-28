@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `4564f92cfc78255ebbe9b53fd7afd12cf1c5329d8646cfd580746f0dfa26af9e` |
 | **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `db65dc924d1b671f0587ff831155eca0a93a23bb3b2e32aeaabfa15a4ec67450` |
-| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `59a91a2e2a5cbb7ce3b971485df69e7871446f079b3e86fb7e0235403dc03046` |
+| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `24a90e316c8020862bf62ba096c1bbcd823702076911e5a9dd8150ab6283531e` |
 
 ---
 

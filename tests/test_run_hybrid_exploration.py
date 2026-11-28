@@ -276,10 +276,26 @@ class TestRunHybridExploration(unittest.TestCase):
             )
 
         self.assertGreater(len(seen_train_sizes), 0)
-        # 5 sites * 30 = 150 total; outer train has 120 rows, inner train has 90 rows (never 150 or 30!)
+        # 5 sites * 30 = 150 total; outer train has 120 rows (or strict FD<=0.20 subset),
+        # inner train has 90 rows (or strict FD<=0.20 subset) — never 150 or 30!
+        fd = cohort.motion_covariates[:, 0]
+        sites = sorted(set(cohort.institutions.tolist()))
+        allowed_train_sizes = {90, 120}
+        for o_site in sites:
+            o_tr = cohort.institutions != o_site
+            allowed_train_sizes.add(int(np.sum(o_tr & (fd <= rhyb.STRICT_FD_CUTOFF_MM))))
+            for i_site in sites:
+                if i_site == o_site:
+                    continue
+                i_tr = o_tr & (cohort.institutions != i_site)
+                allowed_train_sizes.add(int(np.sum(i_tr & (fd <= rhyb.STRICT_FD_CUTOFF_MM))))
+
+        seen_row_counts = set()
         for n_rows, n_cols, _mode in seen_train_sizes:
-            self.assertIn(n_rows, {90, 120})
+            seen_row_counts.add(n_rows)
+            self.assertIn(n_rows, allowed_train_sizes)
             self.assertLessEqual(n_cols, 500)
+        self.assertTrue({90, 120}.issubset(seen_row_counts))
         for s_info in res["nested_overall"]["per_institution"].values():
             self.assertEqual(s_info["n_subjects"], 30)
 
