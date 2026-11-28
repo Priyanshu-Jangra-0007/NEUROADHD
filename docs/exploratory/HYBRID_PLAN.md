@@ -117,17 +117,20 @@ All meta-learners (`ENS_03`–`ENS_06`) use `LogisticRegression(C=1.0, class_wei
 
 ## 5. Metrics & Pre-Declared "Improvement" Criterion
 
-### Reported Metrics (Pooled & Per-Institution, 95% Bootstrap CIs with $B_{\text{boot}} = 2,000$)
+### Reported Metrics (Pooled & Per-Institution, Dual Bootstrap CIs with $B_{\text{boot}} = 2,000$)
 - **ROC-AUC**
 - **Accuracy** (always reported side-by-side with the **majority-class accuracy**: `56.91%` on $N = 564$, `54.84%` on $N = 620$, plus each site's majority-class accuracy)
 - **Balanced Accuracy**, **Sensitivity**, **Specificity**
-- **Baselines:** `motion`, `age_sex`, `motion_age_sex`
-- **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline:** $\Delta\text{AUC}$, $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ (95% CIs on identical bootstrap resamples), plus $\text{Accuracy} - \text{Majority Accuracy}$ (95% bootstrap CI).
+- **Baselines:** `motion`, `age_sex`, `motion_age_sex` (recomputed inside every outer fold of this experiment)
+- **Dual Bootstrap Uncertainty Quantification:**
+  1. **Subject-Level Paired Stratified Bootstrap ($B_{\text{boot}} = 2,000$):** Resamples subjects within class across pooled predictions.
+  2. **Institution-Level Cluster Bootstrap ($B_{\text{boot}} = 2,000$):** Resamples the **`5` institutions with replacement** as a sensitivity check. Because $G = 5$ institutions provides far fewer independent cluster degrees of freedom than $N = 564$ subjects, **the institution-level CI is explicitly the more conservative interval**.
+- **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline:** $\Delta\text{AUC}$, $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ plus $\text{Accuracy} - \text{Majority Accuracy}$ under **both** subject-level and institution-level bootstraps.
 
 ### Pre-Declared Criterion for "Improvement" (Primary $N = 564$ Outer `NESTED_OVERALL`)
-Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if **both** hold simultaneously:
-1. Pooled outer ROC-AUC beats the `motion + age + sex` baseline with paired-bootstrap 95% CI **lower bound strictly $> 0$** (`ci_lo(AUC_nested - AUC_cov) > 0`), **AND**
-2. Pooled outer Accuracy beats the majority-class accuracy with bootstrap 95% CI **lower bound strictly $> \text{majority\_acc}$** (`ci_lo(ACC_nested) > majority_acc`).
+Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if the lower bound clears the threshold under **BOTH** subject-level and institution-level bootstraps:
+1. Pooled outer ROC-AUC beats the `motion + age + sex` baseline with 95% paired-bootstrap CI **lower bound strictly $> 0$** under **BOTH** subject-level and institution-level resamples, **AND**
+2. Pooled outer Accuracy beats the majority-class accuracy with 95% bootstrap CI **lower bound strictly $> \text{majority\_acc}$** under **BOTH** subject-level and institution-level resamples.
 
 Otherwise, the mandatory outcome is: **`"no improvement over covariates in this design"`**.
 

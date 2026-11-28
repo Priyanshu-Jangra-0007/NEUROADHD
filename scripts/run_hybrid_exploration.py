@@ -557,6 +557,85 @@ def _paired_bootstrap_vs_cov(
     }
 
 
+def _institution_bootstrap_ci(
+    y_true: np.ndarray,
+    institutions: np.ndarray,
+    unique_sites: Sequence[str],
+    m_prob: np.ndarray,
+    m_pred: np.ndarray,
+    cov_prob: np.ndarray,
+    cov_pred: np.ndarray,
+    n_boot: int,
+    seed: int,
+) -> Dict[str, Any]:
+    """
+    Institution-level cluster bootstrap (resampling the 5 institutions with replacement).
+    More conservative than subject-level resampling; skips degenerate 1-class draws via nanpercentile.
+    """
+    point = compute_binary_metrics(y_true, m_prob, m_pred)
+    cov_pt = compute_binary_metrics(y_true, cov_prob, cov_pred)
+    d_auc = point["roc_auc"] - cov_pt["roc_auc"]
+    d_acc = point["accuracy"] - cov_pt["accuracy"]
+    d_bacc = point["balanced_accuracy"] - cov_pt["balanced_accuracy"]
+    maj = point["majority_class_acc"]
+
+    site_list = list(unique_sites)
+    if len(site_list) < 2 or n_boot <= 0:
+        return {
+            "n_institutions": len(site_list),
+            "roc_auc_ci": [point["roc_auc"], point["roc_auc"]],
+            "accuracy_ci": [point["accuracy"], point["accuracy"]],
+            "balanced_accuracy_ci": [point["balanced_accuracy"], point["balanced_accuracy"]],
+            "sensitivity_ci": [point["sensitivity"], point["sensitivity"]],
+            "specificity_ci": [point["specificity"], point["specificity"]],
+            "acc_minus_majority_ci": [point["accuracy"] - maj, point["accuracy"] - maj],
+            "delta_auc_ci": [d_auc, d_auc],
+            "delta_accuracy_ci": [d_acc, d_acc],
+            "delta_balanced_accuracy_ci": [d_bacc, d_bacc],
+        }
+
+    site_idx = [np.where(institutions == s)[0] for s in site_list]
+    rng = np.random.default_rng(seed + 1000)
+    keys = ("roc_auc", "accuracy", "balanced_accuracy", "sensitivity", "specificity")
+    buf = {k: np.full(n_boot, np.nan, dtype=np.float64) for k in keys}
+    d_buf = {k: np.full(n_boot, np.nan, dtype=np.float64) for k in ("delta_auc", "delta_accuracy", "delta_balanced_accuracy")}
+    n_sites = len(site_idx)
+    for b in range(n_boot):
+        chosen = rng.integers(0, n_sites, size=n_sites)
+        idx = np.concatenate([site_idx[int(c)] for c in chosen])
+        y_b = y_true[idx]
+        if len(np.unique(y_b)) < 2:
+            continue
+        ma = compute_binary_metrics(y_b, m_prob[idx], m_pred[idx])
+        mb = compute_binary_metrics(y_b, cov_prob[idx], cov_pred[idx])
+        for k in keys:
+            buf[k][b] = ma[k]
+        d_buf["delta_auc"][b] = ma["roc_auc"] - mb["roc_auc"]
+        d_buf["delta_accuracy"][b] = ma["accuracy"] - mb["accuracy"]
+        d_buf["delta_balanced_accuracy"][b] = ma["balanced_accuracy"] - mb["balanced_accuracy"]
+
+    def _nan_ci(arr: np.ndarray, fallback: float) -> List[float]:
+        valid = arr[np.isfinite(arr)]
+        if len(valid) == 0:
+            return [float(fallback), float(fallback)]
+        lo, hi = np.percentile(valid, [2.5, 97.5])
+        return [float(lo), float(hi)]
+
+    acc_ci = _nan_ci(buf["accuracy"], point["accuracy"])
+    return {
+        "n_institutions": n_sites,
+        "roc_auc_ci": _nan_ci(buf["roc_auc"], point["roc_auc"]),
+        "accuracy_ci": acc_ci,
+        "balanced_accuracy_ci": _nan_ci(buf["balanced_accuracy"], point["balanced_accuracy"]),
+        "sensitivity_ci": _nan_ci(buf["sensitivity"], point["sensitivity"]),
+        "specificity_ci": _nan_ci(buf["specificity"], point["specificity"]),
+        "acc_minus_majority_ci": [float(acc_ci[0] - maj), float(acc_ci[1] - maj)],
+        "delta_auc_ci": _nan_ci(d_buf["delta_auc"], d_auc),
+        "delta_accuracy_ci": _nan_ci(d_buf["delta_accuracy"], d_acc),
+        "delta_balanced_accuracy_ci": _nan_ci(d_buf["delta_balanced_accuracy"], d_bacc),
+    }
+
+
 def _compute_fold_tangent_whitenings(
     covs: np.ndarray,
     institutions: np.ndarray,
@@ -1008,6 +1087,9 @@ def run_nested_cohort_evaluation(
         paired_cov = _paired_bootstrap_vs_cov(
             y, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
         )
+        inst_boot = _institution_bootstrap_ci(
+            y, inst, unique_sites, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
+        )
         per_site: Dict[str, Any] = {}
         for site in unique_sites:
             m = inst == site
@@ -1016,7 +1098,12 @@ def run_nested_cohort_evaluation(
                 y[m], m_prob[m], m_pred[m], cov_prob[m], cov_pred[m], n_boot=n_boot, seed=seed
             )
             per_site[site] = {"n_subjects": int(np.sum(m)), **site_m, "vs_motion_age_sex": site_p}
-        return {"pooled": pooled, "vs_motion_age_sex": paired_cov, "per_institution": per_site}
+        return {
+            "pooled": pooled,
+            "vs_motion_age_sex": paired_cov,
+            "institution_bootstrap": inst_boot,
+            "per_institution": per_site,
+        }
 
     baselines_summary = {
         bname: _summarize_model(outer_probs[bname], outer_preds[bname])
@@ -1039,13 +1126,19 @@ def run_nested_cohort_evaluation(
                     meta_info.update({"ensemble_kind": ekind, "uses_covariates": uses_cov})
             candidate_summaries[cid] = {**meta_info, **_summarize_model(outer_probs[cid], outer_preds[cid])}
 
-    # Pre-declared "improvement" criterion on nested_overall
-    auc_diff_ci_lo = float(nested_overall_summary["vs_motion_age_sex"]["delta_auc_ci"][0])
-    acc_ci_lo = float(nested_overall_summary["pooled"]["accuracy_ci"][0])
+    # Pre-declared "improvement" criterion on nested_overall (requires BOTH subject-level AND institution-level CIs)
+    subj_auc_diff_ci_lo = float(nested_overall_summary["vs_motion_age_sex"]["delta_auc_ci"][0])
+    subj_acc_ci_lo = float(nested_overall_summary["pooled"]["accuracy_ci"][0])
+    inst_auc_diff_ci_lo = float(nested_overall_summary["institution_bootstrap"]["delta_auc_ci"][0])
+    inst_acc_ci_lo = float(nested_overall_summary["institution_bootstrap"]["accuracy_ci"][0])
     maj_acc = float(nested_overall_summary["pooled"]["majority_class_acc"])
-    beats_auc_cov = auc_diff_ci_lo > 0.0
-    beats_acc_maj = acc_ci_lo > maj_acc
-    is_improvement = beats_auc_cov and beats_acc_maj
+    subj_beats_auc_cov = subj_auc_diff_ci_lo > 0.0
+    inst_beats_auc_cov = inst_auc_diff_ci_lo > 0.0
+    subj_beats_acc_maj = subj_acc_ci_lo > maj_acc
+    inst_beats_acc_maj = inst_acc_ci_lo > maj_acc
+    is_improvement = (
+        subj_beats_auc_cov and inst_beats_auc_cov and subj_beats_acc_maj and inst_beats_acc_maj
+    )
     outcome_wording = (
         "improvement — hypothesis for a new cohort (NYU is not sealed)"
         if is_improvement
@@ -1063,8 +1156,10 @@ def run_nested_cohort_evaluation(
             **nested_overall_summary,
             "outer_fold_selections": outer_fold_selections,
             "improvement_check": {
-                "beats_motion_age_sex_auc_ci_gt_0": beats_auc_cov,
-                "beats_majority_acc_ci_gt_maj": beats_acc_maj,
+                "subject_beats_motion_age_sex_auc_ci_gt_0": subj_beats_auc_cov,
+                "institution_beats_motion_age_sex_auc_ci_gt_0": inst_beats_auc_cov,
+                "subject_beats_majority_acc_ci_gt_maj": subj_beats_acc_maj,
+                "institution_beats_majority_acc_ci_gt_maj": inst_beats_acc_maj,
                 "is_improvement": is_improvement,
                 "outcome_wording": outcome_wording,
             },

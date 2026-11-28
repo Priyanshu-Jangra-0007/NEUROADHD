@@ -90,6 +90,22 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertGreater(auc_conn, 0.72)
         self.assertAlmostEqual(maj_acc, res["majority_class_acc"], places=6)
         self.assertGreater(acc_overall, maj_acc)
+        # Dual bootstrap CIs must both be reported
+        self.assertIn("institution_bootstrap", res["nested_overall"])
+        inst_b = res["nested_overall"]["institution_bootstrap"]
+        self.assertEqual(inst_b["n_institutions"], 5)
+        for key in ("roc_auc_ci", "accuracy_ci", "delta_auc_ci", "acc_minus_majority_ci"):
+            self.assertEqual(len(inst_b[key]), 2)
+        imp = res["nested_overall"]["improvement_check"]
+        self.assertIn("institution_beats_motion_age_sex_auc_ci_gt_0", imp)
+        self.assertIn("institution_beats_majority_acc_ci_gt_maj", imp)
+        expected_imp = (
+            imp["subject_beats_motion_age_sex_auc_ci_gt_0"]
+            and imp["institution_beats_motion_age_sex_auc_ci_gt_0"]
+            and imp["subject_beats_majority_acc_ci_gt_maj"]
+            and imp["institution_beats_majority_acc_ci_gt_maj"]
+        )
+        self.assertEqual(imp["is_improvement"], expected_imp)
 
     def test_pure_null_nested_selection_removes_optimism_multiple_seeds(self) -> None:
         overall_aucs = []
