@@ -1,0 +1,354 @@
+"""Synthetic unit and integration tests for scripts/run_hybrid_exploration.py.
+
+Zero real data, zero real labels, zero subject IDs.
+"""
+
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from scripts.run_exploratory import CohortData, timeseries_to_fisher_z
+import scripts.run_hybrid_exploration as rhyb
+
+
+def _make_synthetic_cohort(
+    seed: int = 42,
+    n_per_site: int = 36,
+    n_rois: int = 15,
+    n_timepoints: int = 45,
+    signal_strength: float = 0.0,
+    pos_rate: float = 0.42,
+    name: str = "syn_5site",
+) -> CohortData:
+    """Build a pure-synthetic 5-institution CohortData without touching any real file."""
+    rng = np.random.default_rng(seed)
+    sites = ["Site_A", "Site_B", "Site_C", "Site_D", "Site_E"]
+    sids = []
+    insts = []
+    ts_list = []
+    edges_list = []
+    labels = []
+    motions = []
+    agesex = []
+
+    idx = 0
+    for site in sites:
+        n_pos = max(3, int(round(pos_rate * n_per_site)))
+        y_site = np.array([1] * n_pos + [0] * (n_per_site - n_pos), dtype=np.int64)
+        rng.shuffle(y_site)
+        for j in range(n_per_site):
+            y_val = int(y_site[j])
+            ts = rng.normal(0.0, 1.0, size=(n_timepoints, n_rois))
+            if signal_strength > 0.0 and y_val == 1:
+                latent = rng.normal(0.0, signal_strength, size=(n_timepoints, 1))
+                ts[:, :4] += latent
+            z_edges = timeseries_to_fisher_z(ts)
+            sids.append(f"SYN{idx:04d}")
+            insts.append(site)
+            ts_list.append(ts)
+            edges_list.append(z_edges)
+            labels.append(y_val)
+            motions.append([0.15 + 0.04 * rng.normal(), 0.5 + 0.1 * rng.normal()])
+            agesex.append([11.0 + 2.0 * rng.normal(), float(rng.integers(0, 2))])
+            idx += 1
+
+    return CohortData(
+        name=name,
+        subject_ids=np.array(sids),
+        institutions=np.array(insts),
+        timeseries_list=ts_list,
+        pearson_z_edges=np.asarray(edges_list, dtype=np.float64),
+        motion_covariates=np.asarray(motions, dtype=np.float64),
+        age_sex_covariates=np.asarray(agesex, dtype=np.float64),
+        labels=np.asarray(labels, dtype=np.int64),
+    )
+
+
+class TestRunHybridExploration(unittest.TestCase):
+    def test_budget_limits_declared(self) -> None:
+        self.assertLessEqual(len(rhyb.BASE_CONFIGS), 30)
+        self.assertLessEqual(len(rhyb.ENSEMBLE_CONFIGS), 6)
+        self.assertEqual(rhyb.REQUIRED_FREEZE_TAG, "hybrid-frozen")
+
+    def test_planted_signal_gives_nested_outer_auc_clearly_above_half(self) -> None:
+        cohort = _make_synthetic_cohort(seed=7, signal_strength=1.4, name="syn_signal")
+        res = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort, n_boot=30, seed=42, progress_fn=None
+        )
+        auc_overall = res["nested_overall"]["pooled"]["roc_auc"]
+        auc_conn = res["nested_conn_only"]["pooled"]["roc_auc"]
+        acc_overall = res["nested_overall"]["pooled"]["accuracy"]
+        maj_acc = res["nested_overall"]["pooled"]["majority_class_acc"]
+        self.assertGreater(auc_overall, 0.72)
+        self.assertGreater(auc_conn, 0.72)
+        self.assertAlmostEqual(maj_acc, res["majority_class_acc"], places=6)
+        self.assertGreater(acc_overall, maj_acc)
+
+    def test_pure_null_nested_selection_removes_optimism_multiple_seeds(self) -> None:
+        overall_aucs = []
+        conn_aucs = []
+        for s in (101, 202, 303, 404):
+            cohort = _make_synthetic_cohort(
+                seed=s, n_per_site=30, signal_strength=0.0, name=f"syn_null_{s}"
+            )
+            res = rhyb.run_nested_cohort_evaluation(
+                cohort=cohort, n_boot=10, seed=42, progress_fn=None
+            )
+            auc_ov = res["nested_overall"]["pooled"]["roc_auc"]
+            auc_co = res["nested_conn_only"]["pooled"]["roc_auc"]
+            self.assertGreater(auc_ov, 0.35)
+            self.assertLess(auc_ov, 0.65)
+            self.assertGreater(auc_co, 0.35)
+            self.assertLess(auc_co, 0.65)
+            overall_aucs.append(auc_ov)
+            conn_aucs.append(auc_co)
+        self.assertGreater(float(np.mean(overall_aucs)), 0.43)
+        self.assertLess(float(np.mean(overall_aucs)), 0.57)
+        self.assertGreater(float(np.mean(conn_aucs)), 0.43)
+        self.assertLess(float(np.mean(conn_aucs)), 0.57)
+
+    def test_corrupting_heldout_institution_changes_nothing_fitted(self) -> None:
+        cohort_clean = _make_synthetic_cohort(seed=19, signal_strength=0.9, name="syn_leak")
+        trace_clean = {}
+        rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_clean, n_boot=10, seed=42, progress_fn=None, trace_out=trace_clean
+        )
+
+        # Heavily corrupt ALL features, timeseries, covariates, and labels of Site_A
+        mask_a = cohort_clean.institutions == "Site_A"
+        ts_corr = [
+            (ts * 500.0 + 1234.0) if m else ts.copy()
+            for ts, m in zip(cohort_clean.timeseries_list, mask_a)
+        ]
+        edges_corr = cohort_clean.pearson_z_edges.copy()
+        edges_corr[mask_a] = edges_corr[mask_a] * 25.0 + 1e4
+        mot_corr = cohort_clean.motion_covariates.copy()
+        mot_corr[mask_a] += 1e4
+        as_corr = cohort_clean.age_sex_covariates.copy()
+        as_corr[mask_a] -= 1e4
+        y_corr = cohort_clean.labels.copy()
+        y_corr[mask_a] = 1 - y_corr[mask_a]
+
+        cohort_corr = CohortData(
+            name="syn_leak",
+            subject_ids=cohort_clean.subject_ids.copy(),
+            institutions=cohort_clean.institutions.copy(),
+            timeseries_list=ts_corr,
+            pearson_z_edges=edges_corr,
+            motion_covariates=mot_corr,
+            age_sex_covariates=as_corr,
+            labels=y_corr,
+        )
+        trace_corr = {}
+        rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_corr, n_boot=10, seed=42, progress_fn=None, trace_out=trace_corr
+        )
+
+        fa_clean = trace_clean["Site_A"]
+        fa_corr = trace_corr["Site_A"]
+
+        # Winner ID and inner-selected threshold must be identical
+        self.assertEqual(fa_clean["selected_overall_id"], fa_corr["selected_overall_id"])
+        self.assertEqual(
+            fa_clean["selected_overall_threshold"], fa_corr["selected_overall_threshold"]
+        )
+
+        # Check outer_fit PCA, scalers, selected features, OLS coeffs, and resampled arrays
+        out_c = fa_clean["outer_fit"]
+        out_x = fa_corr["outer_fit"]
+        for arr_key in (
+            "graph_deg_scaler_mean",
+            "graph_deg_scaler_scale",
+            "pca_30_scaler_mean",
+            "pca_30_components",
+            "pca_30_pca_mean",
+            "pca_60_components",
+            "pearson_k100_indices",
+            "pearson_k100_scaler_mean",
+            "tangent_k100_indices",
+            "resid_ols_coeffs",
+            "resid_k100_indices",
+        ):
+            np.testing.assert_array_equal(out_c[arr_key], out_x[arr_key])
+
+        for resamp_cfg in ("HYB_04", "HYB_06", "HYB_07", "HYB_09"):
+            if resamp_cfg in out_c.get("configs", {}):
+                rc = out_c["configs"][resamp_cfg]
+                rx = out_x["configs"][resamp_cfg]
+                if "resampled_X_copy" in rc:
+                    np.testing.assert_array_equal(rc["resampled_X_copy"], rx["resampled_X_copy"])
+                    np.testing.assert_array_equal(rc["resampled_y_copy"], rx["resampled_y_copy"])
+
+        # Check stacking weights & thresholds for ENS_03..ENS_06
+        for ens_id in ("ENS_03", "ENS_04", "ENS_05", "ENS_06"):
+            np.testing.assert_array_equal(
+                fa_clean["stacking"][ens_id]["coef"], fa_corr["stacking"][ens_id]["coef"]
+            )
+            np.testing.assert_array_equal(
+                fa_clean["stacking"][ens_id]["intercept"],
+                fa_corr["stacking"][ens_id]["intercept"],
+            )
+            self.assertEqual(
+                fa_clean["stacking"][ens_id]["threshold"],
+                fa_corr["stacking"][ens_id]["threshold"],
+            )
+
+    def test_resampling_never_applied_to_heldout_data_or_raw_17955_edges(self) -> None:
+        # 1. Refuses resampling on raw high-dimensional edge spaces (> 500 dims)
+        rng = np.random.default_rng(0)
+        X_high = rng.normal(size=(40, 17955))
+        y_high = np.array([0] * 25 + [1] * 15)
+        with self.assertRaises(ValueError):
+            rhyb.apply_training_balancing(X_high, y_high, "smote")
+
+        # 2. Verify every balancing call in nested CV receives strictly training rows (never held-out)
+        cohort = _make_synthetic_cohort(seed=11, n_per_site=30, signal_strength=0.4)
+        orig_fn = rhyb.apply_training_balancing
+        seen_train_sizes = []
+
+        def _spy_balance(X_train, y_train, balancing_mode, seed=42, trace=None):
+            seen_train_sizes.append((X_train.shape[0], X_train.shape[1], balancing_mode))
+            return orig_fn(X_train, y_train, balancing_mode, seed=seed, trace=trace)
+
+        with patch.object(rhyb, "apply_training_balancing", side_effect=_spy_balance):
+            res = rhyb.run_nested_cohort_evaluation(
+                cohort=cohort, n_boot=10, seed=42, progress_fn=None
+            )
+
+        self.assertGreater(len(seen_train_sizes), 0)
+        # 5 sites * 30 = 150 total; outer train has 120 rows, inner train has 90 rows (never 150 or 30!)
+        for n_rows, n_cols, _mode in seen_train_sizes:
+            self.assertIn(n_rows, {90, 120})
+            self.assertLessEqual(n_cols, 500)
+        for s_info in res["nested_overall"]["per_institution"].values():
+            self.assertEqual(s_info["n_subjects"], 30)
+
+    def test_threshold_chosen_from_inner_oof_predictions_only(self) -> None:
+        # Inner OOF scores well separated around 0.72 -> threshold should shift cleanly away from 0.50
+        y_oof = np.array([0] * 30 + [1] * 20, dtype=np.int64)
+        p_oof = np.concatenate([np.full(30, 0.30), np.full(20, 0.75)])
+        p_oof[5] = 0.60
+        tau = rhyb.select_decision_threshold(y_oof, p_oof)
+        self.assertGreaterEqual(tau, 0.61)
+        self.assertLessEqual(tau, 0.75)
+
+        # In full nested evaluation, flip ONLY outer test predictions/labels check via pre-declared trace:
+        # changing outer test features does not alter selected_overall_threshold (also checked in leakage test)
+        cohort = _make_synthetic_cohort(seed=31, n_per_site=30, signal_strength=1.0)
+        trace = {}
+        res = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort, n_boot=10, seed=42, progress_fn=None, trace_out=trace
+        )
+        for fold_sel in res["nested_overall"]["outer_fold_selections"]:
+            tau_sel = fold_sel["selected_overall_threshold"]
+            self.assertGreaterEqual(tau_sel, 0.05)
+            self.assertLessEqual(tau_sel, 0.95)
+            self.assertIn(tau_sel, set(rhyb.THRESHOLD_GRID.tolist()))
+
+    def test_guards_refuse_without_flag_and_hybrid_frozen_tag(self) -> None:
+        with self.assertRaises(RuntimeError):
+            rhyb.enforce_hybrid_guards(execute_real=False)
+        with self.assertRaises(RuntimeError):
+            rhyb.enforce_hybrid_guards(execute_real=True, tag_name="hybrid-frozen-missing-test")
+        # In this working tree before creating hybrid-frozen tag, guard with default tag must refuse
+        if not rhyb.check_hybrid_freeze_tag():
+            with self.assertRaises(RuntimeError):
+                rhyb.enforce_hybrid_guards(execute_real=True)
+
+        # Positive check in isolated temporary git repo with annotated hybrid-frozen tag
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "README.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL)
+            # Without tag, guard must fail
+            with self.assertRaises(RuntimeError):
+                rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo)
+            subprocess.run(
+                ["git", "tag", "-a", "hybrid-frozen", "-m", "freeze"],
+                cwd=repo,
+                check=True,
+            )
+            rhyb.enforce_hybrid_guards(execute_real=True, repo_root=repo)
+
+    def test_stdout_progress_only_write_once_and_null_checkpoint(self) -> None:
+        c564 = _make_synthetic_cohort(seed=51, n_per_site=26, signal_strength=0.6, name="primary_564")
+        c620 = _make_synthetic_cohort(seed=52, n_per_site=28, signal_strength=0.6, name="all_620")
+        cohorts = {"primary_564": c564, "all_620": c620}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_json = tmp / "out.json"
+            ckpt_json = tmp / "ckpt.json"
+
+            # Refuse real data paths in synthetic E2E
+            with self.assertRaises(ValueError):
+                rhyb.run_hybrid_synthetic_e2e(
+                    cohorts, Path("NeuroADHD/data/athena/results/bad.json")
+                )
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                res = rhyb.run_hybrid_synthetic_e2e(
+                    cohorts=cohorts,
+                    output_path=out_json,
+                    checkpoint_path=ckpt_json,
+                    n_boot=10,
+                    seed=42,
+                    progress_fn=print,
+                )
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 10)  # 5 outer folds * 2 cohorts
+            for ln in lines:
+                self.assertTrue(ln.startswith("[nested "), f"Unexpected stdout line: {ln}")
+                self.assertNotIn("auc", ln.lower())
+                self.assertNotIn("accuracy", ln.lower())
+                self.assertNotIn("SYN", ln)
+
+            self.assertTrue(out_json.is_file())
+            self.assertTrue(ckpt_json.is_file())
+            ckpt_data = json.loads(ckpt_json.read_text(encoding="utf-8"))
+            self.assertEqual(ckpt_data["completed_cohorts"], ["primary_564", "all_620"])
+            self.assertTrue(ckpt_data["null_only"])
+
+            # Write-once check
+            with self.assertRaises(FileExistsError):
+                rhyb.run_hybrid_synthetic_e2e(cohorts, out_json, progress_fn=None)
+            self.assertIn("primary_564", res)
+            self.assertIn("all_620", res["sensitivity_analyses"])
+
+    def test_failed_configuration_policy(self) -> None:
+        cohort = _make_synthetic_cohort(seed=61, n_per_site=28, signal_strength=0.5, name="syn_fail")
+        res = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort,
+            n_boot=10,
+            seed=42,
+            failing_config_ids={"HYB_11", "ENS_03"},
+            progress_fn=None,
+        )
+        self.assertEqual(res["failed_configs"], ["ENS_03", "HYB_11"])
+        self.assertEqual(res["candidates"]["HYB_11"]["status"], "failed")
+        self.assertEqual(res["candidates"]["ENS_03"]["status"], "failed")
+        self.assertEqual(res["candidates"]["HYB_01"]["status"], "ok")
+        self.assertIn(res["nested_overall"]["outer_fold_selections"][0]["selected_overall_id"], res["candidates"])
+
+        # Failing all base configurations raises loudly
+        all_base = {cid for cid, _, _, _ in rhyb.BASE_CONFIGS}
+        with self.assertRaises(RuntimeError):
+            rhyb.run_nested_cohort_evaluation(
+                cohort=cohort, n_boot=10, seed=42, failing_config_ids=all_base, progress_fn=None
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
