@@ -62,9 +62,10 @@ Zero free hyperparameter grids. Every candidate uses `random_state = 42`.
 6. `resid_k100`: Motion-residualized Fisher-$z$ edges (in-fold OLS against `[mean_fd_mm, max_disp_mm]`) $\to$ `SelectKBest(f_classif, k=100)` ($100$ features)
 
 ### 4.2 Learners (6 Model Families)
-- `l2_lr`: `LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000, random_state=42)`
-- `enet_lr`: `LogisticRegression(C=1.0, l1_ratio=0.5, solver="saga", max_iter=1500, random_state=42)` (Elastic-Net via `l1_ratio=0.5` in scikit-learn 1.9+)
-- `linear_svm`: `CalibratedClassifierCV(LinearSVC(C=1.0, dual="auto", max_iter=3000, random_state=42), method="sigmoid", cv=3)` (Platt calibration on training data only)
+Every learner is wrapped in `make_pipeline(StandardScaler(), estimator)` fit strictly on training data (re-standardizing post-SMOTE/RUS arrays) with raised, uniform iteration budgets so linear solvers converge deterministically:
+- `l2_lr`: `LogisticRegression(C=1.0, solver="lbfgs", max_iter=5000, tol=1e-4, random_state=42)`
+- `enet_lr`: `LogisticRegression(C=1.0, l1_ratio=0.5, solver="saga", max_iter=10000, tol=1e-3, random_state=42)` (Elastic-Net via `l1_ratio=0.5` in scikit-learn 1.9+)
+- `linear_svm`: `CalibratedClassifierCV(LinearSVC(C=1.0, dual="auto", max_iter=20000, tol=1e-3, random_state=42), method="sigmoid", cv=3)` (Platt calibration on training data only)
 - `rf`: `RandomForestClassifier(n_estimators=50, max_depth=3, max_features="sqrt", random_state=42, n_jobs=1)`
 - `et`: `ExtraTreesClassifier(n_estimators=100, max_depth=5, random_state=42, n_jobs=1)`
 - `hgb`: `HistGradientBoostingClassifier(max_iter=100, max_depth=3, learning_rate=0.05, l2_regularization=1.0, random_state=42)`
@@ -142,5 +143,5 @@ Otherwise, the mandatory outcome is: **`"no improvement over covariates in this 
 - **Privacy:** Subject IDs are never printed to stdout, stderr, checkpoints, or JSON outputs.
 - **Stdout Contract:** Prints progress counters only (`[nested ...]`) to stdout during runs (never AUCs, accuracies, or labels).
 - **Write-Once Output & Null-Only Checkpointing:** Refuses to overwrite existing `--output` files; optional `--checkpoint` stores only permutation/bootstrap null progress (or completed outer-fold metadata without outer scores) for safe crash recovery.
-- **Failure Policy:** If a single configuration raises an error on a fold, catch cleanly, record `status = "failed"` with the exception message, exclude it from inner selection and ensemble inputs, and continue. If all candidates fail on a cohort/fold, raise `RuntimeError`.
+- **Failure & Non-Convergence Policy:** If a configuration raises an error OR emits a `ConvergenceWarning` during fitting on any fold, the runner logs the `ConvergenceWarning` count per configuration ID and fold (`convergence_warnings_by_config`, `convergence_warnings_by_fold`; counts only), marks that configuration `status = "failed"` (non-converged fits count as failed configurations), and excludes it from inner selection and ensemble inputs so unconverged optimizer states cannot be selected. If all candidates fail on a cohort/fold, raise `RuntimeError`.
 - **Resource Budget:** Configured for `--n-workers 1` on an `8 GiB` RAM host with runtime strictly bounded **$\le 4$ hours**.

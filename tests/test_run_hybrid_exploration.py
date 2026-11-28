@@ -428,6 +428,44 @@ class TestRunHybridExploration(unittest.TestCase):
         )
         self.assertIn("Historical", res_null["historical_reference"]["label"])
 
+    def test_non_converged_fit_policy(self) -> None:
+        from sklearn.exceptions import ConvergenceWarning
+        import warnings
+
+        cohort = _make_synthetic_cohort(seed=81, n_per_site=24, signal_strength=0.4, name="syn_conv")
+        orig_build = rhyb.build_hybrid_learner
+
+        class _WarnOnFirstEnet:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def fit(self, X, y):
+                warnings.warn("Synthetic non-convergence", ConvergenceWarning)
+                return self._inner.fit(X, y)
+
+            def predict_proba(self, X):
+                return self._inner.predict_proba(X)
+
+        def _spy_builder(learner_name, use_class_weight, y_train_min_class_count, seed=42):
+            clf = orig_build(learner_name, use_class_weight, y_train_min_class_count, seed=seed)
+            if learner_name == "enet_lr":
+                return _WarnOnFirstEnet(clf)
+            return clf
+
+        with patch.object(rhyb, "build_hybrid_learner", side_effect=_spy_builder):
+            res = rhyb.run_nested_cohort_evaluation(
+                cohort=cohort, n_boot=10, seed=42, progress_fn=None
+            )
+
+        enet_ids = [cid for cid, _, lrn, _ in rhyb.BASE_CONFIGS if lrn == "enet_lr"]
+        for eid in enet_ids:
+            self.assertEqual(res["candidates"][eid]["status"], "failed")
+            self.assertIn(eid, res["failed_configs"])
+            self.assertGreater(res["convergence_warnings_by_config"].get(eid, 0), 0)
+            self.assertGreater(len(res["convergence_warnings_by_fold"].get(eid, {})), 0)
+        # Non-warning configs still succeed cleanly
+        self.assertEqual(res["candidates"]["HYB_01"]["status"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

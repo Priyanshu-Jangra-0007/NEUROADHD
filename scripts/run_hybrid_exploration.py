@@ -44,9 +44,11 @@ from sklearn.ensemble import (
     HistGradientBoostingClassifier,
     RandomForestClassifier,
 )
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
@@ -225,37 +227,43 @@ def build_hybrid_learner(
     y_train_min_class_count: int,
     seed: int = DEFAULT_RANDOM_STATE,
 ):
-    """Instantiate one pre-declared learner with deterministic random_state."""
+    """
+    Instantiate one pre-declared learner wrapped with in-training StandardScaler
+    (re-scaling after any SMOTE/RUS resampling) and consistent convergence budgets.
+    """
     cw = "balanced" if use_class_weight else None
     if learner_name == "l2_lr":
-        return LogisticRegression(
+        est = LogisticRegression(
             C=1.0,
             class_weight=cw,
             solver="lbfgs",
-            max_iter=1000,
+            max_iter=5000,
+            tol=1e-4,
             random_state=seed,
         )
-    if learner_name == "enet_lr":
-        return LogisticRegression(
+    elif learner_name == "enet_lr":
+        est = LogisticRegression(
             C=1.0,
             l1_ratio=0.5,
             class_weight=cw,
             solver="saga",
-            max_iter=1500,
+            max_iter=10000,
+            tol=1e-3,
             random_state=seed,
         )
-    if learner_name == "linear_svm":
+    elif learner_name == "linear_svm":
         cv_folds = max(2, min(3, int(y_train_min_class_count)))
         base_svc = LinearSVC(
             C=1.0,
             class_weight=cw,
             dual="auto",
-            max_iter=3000,
+            max_iter=20000,
+            tol=1e-3,
             random_state=seed,
         )
-        return CalibratedClassifierCV(base_svc, method="sigmoid", cv=cv_folds)
-    if learner_name == "rf":
-        return RandomForestClassifier(
+        est = CalibratedClassifierCV(base_svc, method="sigmoid", cv=cv_folds)
+    elif learner_name == "rf":
+        est = RandomForestClassifier(
             n_estimators=50,
             max_depth=3,
             max_features="sqrt",
@@ -263,16 +271,16 @@ def build_hybrid_learner(
             random_state=seed,
             n_jobs=1,
         )
-    if learner_name == "et":
-        return ExtraTreesClassifier(
+    elif learner_name == "et":
+        est = ExtraTreesClassifier(
             n_estimators=100,
             max_depth=5,
             class_weight=cw,
             random_state=seed,
             n_jobs=1,
         )
-    if learner_name == "hgb":
-        return HistGradientBoostingClassifier(
+    elif learner_name == "hgb":
+        est = HistGradientBoostingClassifier(
             max_iter=100,
             max_depth=3,
             learning_rate=0.05,
@@ -280,7 +288,9 @@ def build_hybrid_learner(
             class_weight=cw,
             random_state=seed,
         )
-    raise ValueError(f"Unknown learner name: {learner_name}")
+    else:
+        raise ValueError(f"Unknown learner name: {learner_name}")
+    return make_pipeline(StandardScaler(), est)
 
 
 def fit_predict_baseline(
@@ -674,6 +684,8 @@ def _fit_predict_split_candidates(
     failing_config_ids: Set[str],
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
+    fold_label: str = "split",
+    conv_warnings_log: Optional[Dict[str, Dict[str, int]]] = None,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Dict[str, str]]:
     """
     Fit all 3 baselines and all base configs strictly on `tr_idx` and predict on `te_idx`.
@@ -739,7 +751,18 @@ def _fit_predict_split_candidates(
                 y_train_min_class_count=min(min_cnt_tr, min_cnt_bal),
                 seed=seed,
             )
-            clf.fit(X_tr_bal, y_tr_bal)
+            with warnings.catch_warnings(record=True) as fit_w:
+                warnings.simplefilter("always", ConvergenceWarning)
+                clf.fit(X_tr_bal, y_tr_bal)
+            conv_cnt = sum(1 for w in fit_w if issubclass(w.category, ConvergenceWarning))
+            if conv_cnt > 0:
+                if conv_warnings_log is not None:
+                    conv_warnings_log.setdefault(cfg_id, {})[fold_label] = (
+                        conv_warnings_log.get(cfg_id, {}).get(fold_label, 0) + conv_cnt
+                    )
+                raise RuntimeError(
+                    f"Non-converged fit ({conv_cnt} ConvergenceWarning) on {fold_label}"
+                )
             probs = clf.predict_proba(X_te_rep)[:, 1]
             if not np.all(np.isfinite(probs)):
                 raise ValueError(f"Non-finite predicted probabilities for {cfg_id}")
@@ -910,6 +933,7 @@ def run_nested_cohort_evaluation(
     outer_probs: Dict[str, np.ndarray] = {k: np.full(n_subj, np.nan, dtype=np.float64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
     outer_preds: Dict[str, np.ndarray] = {k: np.full(n_subj, -1, dtype=np.int64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
     failed_candidates: Dict[str, str] = {}
+    conv_warnings_log: Dict[str, Dict[str, int]] = {}
 
     nested_overall_prob = np.full(n_subj, np.nan, dtype=np.float64)
     nested_overall_pred = np.full(n_subj, -1, dtype=np.int64)
@@ -953,6 +977,8 @@ def run_nested_cohort_evaluation(
                 failing_config_ids=inner_bad_base,
                 seed=seed,
                 trace=fold_trace.setdefault("inner_splits", {}).setdefault(inner_site, {}) if fold_trace is not None else None,
+                fold_label=f"inner:{outer_site}/{inner_site}",
+                conv_warnings_log=conv_warnings_log,
             )
             for b, bp in b_in.items():
                 inner_oof_bas[b][in_val_mask] = bp
@@ -984,6 +1010,8 @@ def run_nested_cohort_evaluation(
             failing_config_ids=set(all_base_ids) - set(valid_base_ids),
             seed=seed,
             trace=fold_trace.setdefault("outer_fit", {}) if fold_trace is not None else None,
+            fold_label=f"outer:{outer_site}",
+            conv_warnings_log=conv_warnings_log,
         )
         for cid, err_msg in err_out.items():
             failed_candidates[cid] = err_msg
@@ -1154,6 +1182,7 @@ def run_nested_cohort_evaluation(
         else "no improvement over covariates in this design"
     )
 
+    conv_by_cfg = {cid: int(sum(fmap.values())) for cid, fmap in sorted(conv_warnings_log.items())}
     return {
         "cohort_name": cohort.name,
         "n_subjects": int(n_subj),
@@ -1177,6 +1206,8 @@ def run_nested_cohort_evaluation(
         "nested_conn_only": nested_conn_summary,
         "candidates": candidate_summaries,
         "failed_configs": sorted(failed_candidates.keys()),
+        "convergence_warnings_by_config": conv_by_cfg,
+        "convergence_warnings_by_fold": {cid: dict(fmap) for cid, fmap in sorted(conv_warnings_log.items())},
         "timings_sec": {
             "tangent_precompute_sec": tangent_sec,
             "nested_loio_sec": nested_loio_sec,
@@ -1406,6 +1437,10 @@ def run_hybrid_rehearsal(
         "n_workers": 1,
         "failed_configs_primary": results["primary_564"]["failed_configs"],
         "failed_configs_all620": results["sensitivity_analyses"]["all_620"]["failed_configs"],
+        "convergence_warnings_primary_by_config": results["primary_564"]["convergence_warnings_by_config"],
+        "convergence_warnings_primary_by_fold": results["primary_564"]["convergence_warnings_by_fold"],
+        "convergence_warnings_all620_by_config": results["sensitivity_analyses"]["all_620"]["convergence_warnings_by_config"],
+        "convergence_warnings_all620_by_fold": results["sensitivity_analyses"]["all_620"]["convergence_warnings_by_fold"],
         "warning_counts_by_category": dict(warn_counts),
         "total_warnings": len(captured_warnings),
         "peak_rss_mb": parent_mb,
