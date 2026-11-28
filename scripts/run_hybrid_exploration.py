@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import redirect_stdout
 import gc
+import io
 import json
 import math
 from pathlib import Path
@@ -35,7 +37,9 @@ if _REPO_ROOT not in sys.path:
 
 from imblearn.over_sampling import ADASYN, BorderlineSMOTE, SMOTE
 from imblearn.under_sampling import RandomUnderSampler
+from neuroCombat import neuroCombat
 import numpy as np
+import pandas as pd
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.decomposition import PCA
@@ -77,6 +81,7 @@ from scripts.run_exploratory import (
 
 REQUIRED_FREEZE_TAG = "hybrid-frozen"
 MAX_RESAMPLING_DIM = 500
+STRICT_FD_CUTOFF_MM = 0.20
 THRESHOLD_GRID = np.round(np.linspace(0.05, 0.95, 91), 4)
 HISTORICAL_STUDY2B_REFERENCE: Dict[str, Any] = {
     "label": "Historical Study 2b reference only (not used for baseline comparisons)",
@@ -85,7 +90,7 @@ HISTORICAL_STUDY2B_REFERENCE: Dict[str, Any] = {
     "study2b_n564_majority_acc_display": "56.9%",
 }
 
-# Explicit fixed budget: 24 base configurations (<= 30) + 6 hybrid ensembles (<= 6).
+# Explicit fixed budget: 32 base configurations (24 core + 8 site/motion declared extensions) + 6 hybrid ensembles (<= 6).
 BASE_CONFIGS: List[Tuple[str, str, str, str]] = [
     ("HYB_01", "graph_deg", "l2_lr", "class_weight"),
     ("HYB_02", "graph_deg", "rf", "smote"),
@@ -111,6 +116,15 @@ BASE_CONFIGS: List[Tuple[str, str, str, str]] = [
     ("HYB_22", "resid_k100", "l2_lr", "class_weight"),
     ("HYB_23", "resid_k100", "hgb", "adasyn"),
     ("HYB_24", "resid_k100", "linear_svm", "rus"),
+    # Declared site-harmonization (ComBat with age+sex protected) & motion-handling variants:
+    ("HYB_25", "combat_k100", "l2_lr", "class_weight"),
+    ("HYB_26", "combat_pca30", "l2_lr", "smote"),
+    ("HYB_27", "combat_k100", "rf", "class_weight"),
+    ("HYB_28", "strict_fd_020_pearson_k100", "rf", "class_weight"),
+    ("HYB_29", "strict_fd_020_resid_k100", "l2_lr", "class_weight"),
+    ("HYB_30", "pearson_k100_plus_motion", "l2_lr", "class_weight"),
+    ("HYB_31", "graph_deg_plus_motion", "l2_lr", "class_weight"),
+    ("HYB_32", "combat_plus_motion", "l2_lr", "class_weight"),
 ]
 
 ENSEMBLE_CONFIGS: List[Tuple[str, str, bool]] = [
@@ -126,7 +140,7 @@ ENSEMBLE_CONFIGS: List[Tuple[str, str, bool]] = [
 DIVERSE_CONN_IDS: Tuple[str, ...] = ("HYB_01", "HYB_06", "HYB_11", "HYB_17", "HYB_21")
 STACK_CONN_IDS: Tuple[str, ...] = ("HYB_01", "HYB_06", "HYB_11", "HYB_14", "HYB_17", "HYB_21")
 
-assert len(BASE_CONFIGS) <= 30, "Budget limit: <= 30 base configurations"
+assert len(BASE_CONFIGS) <= 32, "Declared fixed budget: 32 base configurations"
 assert len(ENSEMBLE_CONFIGS) <= 6, "Budget limit: <= 6 hybrid ensembles"
 
 
@@ -326,6 +340,108 @@ def fit_predict_baseline(
     return clf.predict_proba(X_te_s)[:, 1]
 
 
+class InFoldCombatHarmonizer:
+    """
+    Site harmonization (ComBat via neuroCombat) fit strictly on training institutions
+    with protected biological covariates (age, sex), applied to held-out data using
+    training parameters only (never refit on held-out data).
+
+    For held-out rows from a training batch, applies training-estimated batch parameters
+    (gamma_star, delta_star). For an unseen institution in LOIO (batch not in training),
+    no test-site batch shift is estimated or leaked; neutral batch parameters (gamma=0,
+    delta=1) map features using strictly the training grand mean and pooled scale.
+    """
+
+    def __init__(self) -> None:
+        self.estimates_: Optional[Dict[str, Any]] = None
+        self.cov_imputer_: Optional[SimpleImputer] = None
+        self.cov_scaler_: Optional[StandardScaler] = None
+        self.cov_beta_: Optional[np.ndarray] = None
+        self.cov_train_mean_mod_: Optional[np.ndarray] = None
+        self.batches_: List[str] = []
+
+    def fit_transform(
+        self,
+        X_tr: np.ndarray,
+        inst_tr: np.ndarray,
+        agesex_tr: np.ndarray,
+    ) -> np.ndarray:
+        """Fit ComBat strictly on training samples and return harmonized training matrix."""
+        self.cov_imputer_ = SimpleImputer(strategy="median")
+        as_tr = self.cov_imputer_.fit_transform(np.asarray(agesex_tr, dtype=np.float64))
+        inst_str = [str(s) for s in inst_tr]
+        df = pd.DataFrame(
+            {
+                "institution": inst_str,
+                "age": as_tr[:, 0],
+                "sex": np.round(as_tr[:, 1]).astype(np.int64),
+            }
+        )
+        cat_cols = ["sex"] if len(np.unique(df["sex"])) >= 2 else []
+        with redirect_stdout(io.StringIO()):
+            res = neuroCombat(
+                dat=np.asarray(X_tr, dtype=np.float64).T,
+                covars=df,
+                batch_col="institution",
+                continuous_cols=["age"],
+                categorical_cols=cat_cols if cat_cols else None,
+            )
+        self.estimates_ = res["estimates"]
+        self.batches_ = [str(b) for b in self.estimates_["batches"]]
+
+        # Fit protected covariate linear projection on training data for unseen-site transform
+        self.cov_scaler_ = StandardScaler()
+        cov_tr_s = self.cov_scaler_.fit_transform(as_tr)
+        stand_mean_col = np.asarray(self.estimates_["stand.mean"], dtype=np.float64)[:, 0]
+        X_centered = np.asarray(X_tr, dtype=np.float64) - stand_mean_col[None, :]
+        design_tr = np.column_stack([np.ones(len(cov_tr_s)), cov_tr_s])
+        self.cov_beta_, _, _, _ = np.linalg.lstsq(design_tr, X_centered, rcond=None)
+        return np.asarray(res["data"], dtype=np.float64).T
+
+    def transform(
+        self,
+        X_te: np.ndarray,
+        inst_te: np.ndarray,
+        agesex_te: np.ndarray,
+    ) -> np.ndarray:
+        """
+        Apply fitted ComBat training parameters to held-out data without refitting.
+        Known training batches receive (gamma_star, delta_star) adjustment preserving
+        (age, sex); unseen batches receive neutral (gamma=0, delta=1) using training
+        reference parameters only.
+        """
+        if self.estimates_ is None or self.cov_imputer_ is None or self.cov_scaler_ is None or self.cov_beta_ is None:
+            raise RuntimeError("InFoldCombatHarmonizer must be fit before transform")
+
+        est = self.estimates_
+        X_in = np.asarray(X_te, dtype=np.float64)
+        as_te = self.cov_imputer_.transform(np.asarray(agesex_te, dtype=np.float64))
+        cov_te_s = self.cov_scaler_.transform(as_te)
+        design_te = np.column_stack([np.ones(len(cov_te_s)), cov_te_s])
+
+        stand_mean_col = np.asarray(est["stand.mean"], dtype=np.float64)[:, 0]
+        var_pooled = np.asarray(est["var.pooled"], dtype=np.float64).reshape(-1)
+        std_pooled = np.sqrt(np.maximum(var_pooled, 1e-12))
+        gamma_star = np.asarray(est["gamma.star"], dtype=np.float64)
+        delta_star = np.asarray(est["delta.star"], dtype=np.float64)
+        batch_to_idx = {str(b): idx for idx, b in enumerate(self.batches_)}
+
+        mod_te = design_te @ self.cov_beta_
+        ref_center = stand_mean_col[None, :] + mod_te
+        s_te = (X_in - ref_center) / std_pooled[None, :]
+
+        out = np.empty_like(X_in)
+        for row_i, s_name in enumerate(inst_te):
+            b_idx = batch_to_idx.get(str(s_name))
+            if b_idx is not None:
+                s_adj = (s_te[row_i] - gamma_star[b_idx]) / np.sqrt(np.maximum(delta_star[b_idx], 1e-12))
+                out[row_i] = s_adj * std_pooled + ref_center[row_i]
+            else:
+                # Unseen site in LOIO: neutral (gamma=0, delta=1) with zero test-site refit
+                out[row_i] = s_te[row_i] * std_pooled + ref_center[row_i]
+        return out
+
+
 def extract_representation_for_split(
     rep_kind: str,
     X_edges_tr: np.ndarray,
@@ -337,20 +453,30 @@ def extract_representation_for_split(
     graph_deg_te: np.ndarray,
     tangent_tr: Optional[np.ndarray] = None,
     tangent_te: Optional[np.ndarray] = None,
+    inst_tr: Optional[np.ndarray] = None,
+    inst_te: Optional[np.ndarray] = None,
+    agesex_tr: Optional[np.ndarray] = None,
+    agesex_te: Optional[np.ndarray] = None,
+    combat_tr: Optional[np.ndarray] = None,
+    combat_te: Optional[np.ndarray] = None,
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Compute representation (X_tr_rep, X_te_rep) with ALL label-dependent and unsupervised
-    transforms (scaling, PCA, OLS motion residualization, ANOVA k=100) fit strictly on training rows.
+    transforms (scaling, PCA, OLS motion residualization, ComBat, ANOVA k=100) fit strictly on training rows.
     """
-    if rep_kind == "graph_deg":
+    if rep_kind in {"graph_deg", "graph_deg_plus_motion"}:
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(graph_deg_tr)
         X_te_s = scaler.transform(graph_deg_te)
         if trace is not None:
             trace["graph_deg_scaler_mean"] = np.array(scaler.mean_, copy=True)
             trace["graph_deg_scaler_scale"] = np.array(scaler.scale_, copy=True)
+        if rep_kind == "graph_deg_plus_motion":
+            m_sc = StandardScaler()
+            X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
+            X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
         return X_tr_s, X_te_s
 
     if rep_kind in {"pca_30", "pca_60"}:
@@ -369,14 +495,20 @@ def extract_representation_for_split(
             trace[f"{rep_kind}_pca_mean"] = np.array(pca.mean_, copy=True)
         return X_tr_p, X_te_p
 
-    if rep_kind == "pearson_k100":
+    if rep_kind in {"pearson_k100", "strict_fd_020_pearson_k100", "pearson_k100_plus_motion"}:
         indices = _select_k100_indices(X_edges_tr, y_tr)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(X_edges_tr[:, indices])
         X_te_s = scaler.transform(X_edges_te[:, indices])
-        if trace is not None:
+        if trace is not None and rep_kind == "pearson_k100":
             trace["pearson_k100_indices"] = np.array(indices, copy=True)
             trace["pearson_k100_scaler_mean"] = np.array(scaler.mean_, copy=True)
+        elif trace is not None and rep_kind == "strict_fd_020_pearson_k100":
+            trace["strict_fd_020_pearson_k100_indices"] = np.array(indices, copy=True)
+        if rep_kind == "pearson_k100_plus_motion":
+            m_sc = StandardScaler()
+            X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
+            X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
         return X_tr_s, X_te_s
 
     if rep_kind == "tangent_k100":
@@ -390,16 +522,49 @@ def extract_representation_for_split(
             trace["tangent_k100_indices"] = np.array(indices, copy=True)
         return X_tr_s, X_te_s
 
-    if rep_kind == "resid_k100":
+    if rep_kind in {"resid_k100", "strict_fd_020_resid_k100"}:
         X_tr_res, ols_coeffs = _fit_ols_motion_residualization(X_edges_tr, motion_tr)
         X_te_res = _apply_ols_motion_residualization(X_edges_te, motion_te, ols_coeffs)
         indices = _select_k100_indices(X_tr_res, y_tr)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(X_tr_res[:, indices])
         X_te_s = scaler.transform(X_te_res[:, indices])
-        if trace is not None:
+        if trace is not None and rep_kind == "resid_k100":
             trace["resid_ols_coeffs"] = np.array(ols_coeffs, copy=True)
             trace["resid_k100_indices"] = np.array(indices, copy=True)
+        elif trace is not None and rep_kind == "strict_fd_020_resid_k100":
+            trace["strict_fd_020_resid_ols_coeffs"] = np.array(ols_coeffs, copy=True)
+        return X_tr_s, X_te_s
+
+    if rep_kind in {"combat_k100", "combat_pca30", "combat_plus_motion"}:
+        if combat_tr is None or combat_te is None:
+            if inst_tr is None or inst_te is None or agesex_tr is None or agesex_te is None:
+                raise ValueError(f"{rep_kind} requires inst and agesex arrays or pre-harmonized combat matrices")
+            harm = InFoldCombatHarmonizer()
+            combat_tr = harm.fit_transform(X_edges_tr, inst_tr, agesex_tr)
+            combat_te = harm.transform(X_edges_te, inst_te, agesex_te)
+            if trace is not None and harm.estimates_ is not None:
+                trace["combat_gamma_star"] = np.array(harm.estimates_["gamma.star"], copy=True)
+                trace["combat_delta_star"] = np.array(harm.estimates_["delta.star"], copy=True)
+                trace["combat_stand_mean"] = np.array(harm.estimates_["stand.mean"][:, 0], copy=True)
+                trace["combat_var_pooled"] = np.array(harm.estimates_["var.pooled"], copy=True)
+
+        if rep_kind == "combat_pca30":
+            n_comp = max(2, min(30, combat_tr.shape[0] - 1, combat_tr.shape[1]))
+            sc = StandardScaler()
+            X_tr_cs = sc.fit_transform(combat_tr)
+            X_te_cs = sc.transform(combat_te)
+            pca = PCA(n_components=n_comp, random_state=seed)
+            return pca.fit_transform(X_tr_cs), pca.transform(X_te_cs)
+
+        indices = _select_k100_indices(combat_tr, y_tr)
+        scaler = StandardScaler()
+        X_tr_s = scaler.fit_transform(combat_tr[:, indices])
+        X_te_s = scaler.transform(combat_te[:, indices])
+        if rep_kind == "combat_plus_motion":
+            m_sc = StandardScaler()
+            X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
+            X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
         return X_tr_s, X_te_s
 
     raise ValueError(f"Unknown representation kind: {rep_kind}")
@@ -682,15 +847,16 @@ def _fit_predict_split_candidates(
     covs_all: Optional[np.ndarray],
     tangent_whitening: Optional[np.ndarray],
     failing_config_ids: Set[str],
+    inst_all: Optional[np.ndarray] = None,
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
     fold_label: str = "split",
     conv_warnings_log: Optional[Dict[str, Dict[str, int]]] = None,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Dict[str, str]]:
     """
-    Fit all 3 baselines and all base configs strictly on `tr_idx` and predict on `te_idx`.
+    Fit all 3 baselines and all 32 base configs strictly on `tr_idx` and predict on `te_idx`.
     Projects `covs_all[tr_idx]` and `covs_all[te_idx]` separately through the training-fitted
-    Fréchet whitening matrix so held-out rows never touch training projections.
+    Fréchet whitening matrix, and shares in-fold ComBat harmonization across ComBat configs.
     """
     y_tr = y_all[tr_idx]
     min_cnt_tr = int(np.min(np.bincount(y_tr.astype(np.int64), minlength=2)))
@@ -707,7 +873,15 @@ def _fit_predict_split_candidates(
             seed=seed,
         )
 
-    rep_cache: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    # Precompute strict low-FD training subset (mean FD <= 0.20 mm) if sufficient samples exist
+    strict_mask_rel = motion_all[tr_idx, 0] <= STRICT_FD_CUTOFF_MM
+    if int(np.sum(strict_mask_rel)) >= 20 and int(np.min(np.bincount(y_tr[strict_mask_rel], minlength=2))) >= 5:
+        strict_tr_idx = tr_idx[strict_mask_rel]
+    else:
+        strict_tr_idx = tr_idx
+
+    rep_cache: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    combat_pair_cache: Optional[Tuple[np.ndarray, np.ndarray]] = None
     cfg_probs: Dict[str, np.ndarray] = {}
     cfg_errors: Dict[str, str] = {}
 
@@ -717,38 +891,67 @@ def _fit_predict_split_candidates(
             continue
         try:
             if rep_kind not in rep_cache:
+                eff_tr_idx = strict_tr_idx if rep_kind.startswith("strict_fd_020_") else tr_idx
+                y_tr_eff = y_all[eff_tr_idx]
                 t_tr: Optional[np.ndarray] = None
                 t_te: Optional[np.ndarray] = None
                 if rep_kind == "tangent_k100" and covs_all is not None and tangent_whitening is not None:
-                    t_tr = _project_covariances_to_tangent(covs_all[tr_idx], tangent_whitening)
+                    t_tr = _project_covariances_to_tangent(covs_all[eff_tr_idx], tangent_whitening)
                     t_te = _project_covariances_to_tangent(covs_all[te_idx], tangent_whitening)
                     if trace is not None:
                         trace["tangent_whitening"] = np.array(tangent_whitening, copy=True)
                         trace["tangent_tr_proj"] = np.array(t_tr, copy=True)
-                rep_cache[rep_kind] = extract_representation_for_split(
+
+                c_tr: Optional[np.ndarray] = None
+                c_te: Optional[np.ndarray] = None
+                if rep_kind.startswith("combat_"):
+                    if combat_pair_cache is None:
+                        if inst_all is None:
+                            raise ValueError("ComBat representations require inst_all")
+                        harm = InFoldCombatHarmonizer()
+                        c_tr = harm.fit_transform(
+                            pearson_edges_all[tr_idx], inst_all[tr_idx], agesex_all[tr_idx]
+                        )
+                        c_te = harm.transform(
+                            pearson_edges_all[te_idx], inst_all[te_idx], agesex_all[te_idx]
+                        )
+                        combat_pair_cache = (c_tr, c_te)
+                        if trace is not None and harm.estimates_ is not None:
+                            trace["combat_gamma_star"] = np.array(harm.estimates_["gamma.star"], copy=True)
+                            trace["combat_delta_star"] = np.array(harm.estimates_["delta.star"], copy=True)
+                            trace["combat_stand_mean"] = np.array(harm.estimates_["stand.mean"][:, 0], copy=True)
+                            trace["combat_var_pooled"] = np.array(harm.estimates_["var.pooled"], copy=True)
+                    else:
+                        c_tr, c_te = combat_pair_cache
+
+                X_tr_rep, X_te_rep = extract_representation_for_split(
                     rep_kind=rep_kind,
-                    X_edges_tr=pearson_edges_all[tr_idx],
+                    X_edges_tr=pearson_edges_all[eff_tr_idx],
                     X_edges_te=pearson_edges_all[te_idx],
-                    y_tr=y_tr,
-                    motion_tr=motion_all[tr_idx],
+                    y_tr=y_tr_eff,
+                    motion_tr=motion_all[eff_tr_idx],
                     motion_te=motion_all[te_idx],
-                    graph_deg_tr=graph_deg_all[tr_idx],
+                    graph_deg_tr=graph_deg_all[eff_tr_idx],
                     graph_deg_te=graph_deg_all[te_idx],
                     tangent_tr=t_tr,
                     tangent_te=t_te,
+                    combat_tr=c_tr,
+                    combat_te=c_te,
                     seed=seed,
                     trace=trace,
                 )
-            X_tr_rep, X_te_rep = rep_cache[rep_kind]
+                rep_cache[rep_kind] = (X_tr_rep, y_tr_eff, X_te_rep)
+            X_tr_rep, y_tr_eff, X_te_rep = rep_cache[rep_kind]
             cfg_trace = trace.setdefault("configs", {}).setdefault(cfg_id, {}) if trace is not None else None
             X_tr_bal, y_tr_bal = apply_training_balancing(
-                X_tr_rep, y_tr, balancing_mode=balancing_mode, seed=seed, trace=cfg_trace
+                X_tr_rep, y_tr_eff, balancing_mode=balancing_mode, seed=seed, trace=cfg_trace
             )
+            min_cnt_eff = int(np.min(np.bincount(y_tr_eff.astype(np.int64), minlength=2)))
             min_cnt_bal = int(np.min(np.bincount(y_tr_bal.astype(np.int64), minlength=2)))
             clf = build_hybrid_learner(
                 learner_name=learner_name,
                 use_class_weight=(balancing_mode == "class_weight"),
-                y_train_min_class_count=min(min_cnt_tr, min_cnt_bal),
+                y_train_min_class_count=min(min_cnt_eff, min_cnt_bal),
                 seed=seed,
             )
             with warnings.catch_warnings(record=True) as fit_w:
@@ -975,6 +1178,7 @@ def run_nested_cohort_evaluation(
                 covs_all=covs,
                 tangent_whitening=tangent_whitenings.get(in_key),
                 failing_config_ids=inner_bad_base,
+                inst_all=inst,
                 seed=seed,
                 trace=fold_trace.setdefault("inner_splits", {}).setdefault(inner_site, {}) if fold_trace is not None else None,
                 fold_label=f"inner:{outer_site}/{inner_site}",
@@ -1008,6 +1212,7 @@ def run_nested_cohort_evaluation(
             covs_all=covs,
             tangent_whitening=tangent_whitenings.get(out_key),
             failing_config_ids=set(all_base_ids) - set(valid_base_ids),
+            inst_all=inst,
             seed=seed,
             trace=fold_trace.setdefault("outer_fit", {}) if fold_trace is not None else None,
             fold_label=f"outer:{outer_site}",
@@ -1285,7 +1490,7 @@ def run_full_hybrid_analysis(
             )
 
     return {
-        "protocol_version": "exploratory_hybrid_nested_loio_24_plus_6",
+        "protocol_version": "exploratory_hybrid_nested_loio_32_plus_6",
         "exploratory_notice": "NYU was scored once in Study 2 and is no longer sealed. Any positive signal is a hypothesis for a new cohort, not confirmatory.",
         "n_workers": int(n_workers),
         "n_boot": int(n_boot),

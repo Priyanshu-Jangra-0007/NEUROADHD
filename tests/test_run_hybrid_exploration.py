@@ -73,7 +73,7 @@ def _make_synthetic_cohort(
 
 class TestRunHybridExploration(unittest.TestCase):
     def test_budget_limits_declared(self) -> None:
-        self.assertLessEqual(len(rhyb.BASE_CONFIGS), 30)
+        self.assertEqual(len(rhyb.BASE_CONFIGS), 32)
         self.assertLessEqual(len(rhyb.ENSEMBLE_CONFIGS), 6)
         self.assertEqual(rhyb.REQUIRED_FREEZE_TAG, "hybrid-frozen")
 
@@ -208,6 +208,12 @@ class TestRunHybridExploration(unittest.TestCase):
             "tangent_k100_indices",
             "resid_ols_coeffs",
             "resid_k100_indices",
+            "combat_gamma_star",
+            "combat_delta_star",
+            "combat_stand_mean",
+            "combat_var_pooled",
+            "strict_fd_020_pearson_k100_indices",
+            "strict_fd_020_resid_ols_coeffs",
         ):
             np.testing.assert_array_equal(out_c[arr_key], out_x[arr_key])
 
@@ -218,6 +224,8 @@ class TestRunHybridExploration(unittest.TestCase):
                 "tangent_whitening",
                 "tangent_tr_proj",
                 "resid_ols_coeffs",
+                "combat_gamma_star",
+                "combat_delta_star",
                 "pca_30_components",
                 "pearson_k100_indices",
             ):
@@ -465,6 +473,58 @@ class TestRunHybridExploration(unittest.TestCase):
             self.assertGreater(len(res["convergence_warnings_by_fold"].get(eid, {})), 0)
         # Non-warning configs still succeed cleanly
         self.assertEqual(res["candidates"]["HYB_01"]["status"], "ok")
+
+    def test_combat_harmonization_reduces_site_shift_and_ignores_corrupted_heldout(self) -> None:
+        rng = np.random.default_rng(123)
+        n_per = 40
+        p_feat = 30
+        sites = ["Site_A", "Site_B", "Site_C", "Site_D"]
+        site_offsets = {"Site_A": 3.5, "Site_B": -3.0, "Site_C": 1.8, "Site_D": -2.3}
+
+        def _make_batch(seed_offset: int):
+            r = np.random.default_rng(123 + seed_offset)
+            X_l, inst_l, cov_l = [], [], []
+            for s in sites:
+                age = r.uniform(7.0, 17.0, size=n_per)
+                sex = r.integers(0, 2, size=n_per).astype(float)
+                bio = 0.25 * (age[:, None] - 12.0) + 0.6 * (sex[:, None] - 0.5)
+                X_s = r.normal(0.0, 0.5, size=(n_per, p_feat)) + bio + site_offsets[s]
+                X_l.append(X_s)
+                inst_l.extend([s] * n_per)
+                cov_l.append(np.column_stack([age, sex]))
+            return np.vstack(X_l), np.array(inst_l), np.vstack(cov_l)
+
+        X_tr, inst_tr, cov_tr = _make_batch(0)
+        X_ho, inst_ho, cov_ho = _make_batch(999)
+
+        harm1 = rhyb.InFoldCombatHarmonizer()
+        _ = harm1.fit_transform(X_tr, inst_tr, cov_tr)
+        X_ho_harm = harm1.transform(X_ho, inst_ho, cov_ho)
+
+        # (a) Cross-site variance of held-out site means drops sharply without held-out refitting
+        pre_means = np.array([X_ho[inst_ho == s].mean(axis=0) for s in sites])
+        post_means = np.array([X_ho_harm[inst_ho == s].mean(axis=0) for s in sites])
+        pre_var = float(np.mean(np.var(pre_means, axis=0)))
+        post_var = float(np.mean(np.var(post_means, axis=0)))
+        self.assertLess(post_var, 0.15 * pre_var)
+
+        # Protected covariate correlation (age with feature 0) stays positive and intact
+        corr_pre = float(np.corrcoef(cov_ho[:, 0], X_ho[:, 0] - np.array([site_offsets[s] for s in inst_ho]))[0, 1])
+        corr_post = float(np.corrcoef(cov_ho[:, 0], X_ho_harm[:, 0])[0, 1])
+        self.assertGreater(corr_post, 0.60)
+        self.assertGreater(corr_pre, 0.60)
+
+        # (b) Corrupting held-out rows changes ZERO harmonization parameters
+        X_ho_bad = X_ho * 1000.0 + 1e5
+        cov_ho_bad = cov_ho + 500.0
+        harm2 = rhyb.InFoldCombatHarmonizer()
+        _ = harm2.fit_transform(X_tr, inst_tr, cov_tr)
+        _ = harm2.transform(X_ho_bad, inst_ho, cov_ho_bad)
+        np.testing.assert_array_equal(harm1.estimates_["gamma.star"], harm2.estimates_["gamma.star"])
+        np.testing.assert_array_equal(harm1.estimates_["delta.star"], harm2.estimates_["delta.star"])
+        np.testing.assert_array_equal(harm1.estimates_["stand.mean"], harm2.estimates_["stand.mean"])
+        np.testing.assert_array_equal(harm1.estimates_["var.pooled"], harm2.estimates_["var.pooled"])
+        np.testing.assert_array_equal(harm1.cov_beta_, harm2.cov_beta_)
 
 
 if __name__ == "__main__":
