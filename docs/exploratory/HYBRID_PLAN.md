@@ -52,16 +52,16 @@ To prevent hyperparameter-selection optimism ("winner's curse") and threshold ov
 ## 4. Explicit Fixed Budget (`32` Base Configs + `6` Hybrids)
 
 > **Budget Update Note (`24 -> 32` Base Configs, `+2` Above the Initial 30-Config Cap):**  
-> The base budget is explicitly expanded from `24` to **`32` pre-declared configurations** (`HYB_01`–`HYB_32`, plus `6` hybrid ensembles `ENS_01`–`ENS_06`; **zero free grids**) strictly to incorporate: (i) training-only `ComBat` site harmonization (`HYB_25`–`HYB_27`, protecting `age` & `sex`), (ii) stricter in-fold low-motion training subsets (`mean FD <= 0.20 mm`: `HYB_28`–`HYB_29`), and (iii) matched `"with motion as a feature"` comparators (`HYB_30`–`HYB_32`) paired against `"without motion"` (`HYB_12`, `HYB_01`, `HYB_25`) and motion-residualized (`HYB_22`). Every candidate uses `random_state = 42`.
+> The base budget is explicitly expanded from `24` to **`32` pre-declared configurations** (`HYB_01`–`HYB_32`, plus `6` hybrid ensembles `ENS_01`–`ENS_06`; **zero free grids**) strictly to incorporate: (i) label-free within-institution edge $z$-scoring (`site_z_k100`, `site_z_pca30`, `HYB_25`–`HYB_27`, swapped 1-for-1 for `ComBat`), (ii) stricter in-fold low-motion training subsets (`mean FD <= 0.20 mm`: `HYB_28`–`HYB_29`), and (iii) matched `"with motion as a feature"` comparators (`HYB_30`–`HYB_32`) paired against `"without motion"` (`HYB_12`, `HYB_01`, `HYB_25`) and motion-residualized (`HYB_22`). Every candidate uses `random_state = 42`.
 
-### 4.1 Feature Representations (Including Site Harmonization & Motion Variants)
+### 4.1 Feature Representations (Including Within-Site Standardization & Motion Variants)
 1. `pearson_k100`: Fisher-$z$ Pearson upper-triangle edges ($17,955$) $\to$ in-fold `SelectKBest(f_classif, k=100)` ($100$ features)
 2. `graph_deg`: Node-level graph features — signed weighted nodal degree (row-mean Fisher-$z$ connectivity to the $K-1=189$ other CC200 ROIs per node; $190$ features, label-free, avoids $17,955$-edge noise)
 3. `pca_30`: Standardized Pearson Fisher-$z$ edges $\to$ in-fold `PCA(n_components=30)` ($30$ features)
 4. `pca_60`: Standardized Pearson Fisher-$z$ edges $\to$ in-fold `PCA(n_components=60)` ($60$ features)
 5. `tangent_k100`: Ledoit-Wolf shrinkage covariance (per subject) $\to$ in-fold Fréchet mean tangent projection ($18,145$, strictly fit and projected separately on training vs. held-out rows) $\to$ `SelectKBest(f_classif, k=100)` ($100$ features)
 6. `resid_k100`: Motion-residualized Fisher-$z$ edges (in-fold OLS against `[mean_fd_mm, max_disp_mm]`) $\to$ `SelectKBest(f_classif, k=100)` ($100$ features)
-7. `combat_k100` / `combat_pca30`: Empirical Bayes **ComBat site harmonization** (`InFoldCombatHarmonizer` via `neuroCombat`) fit **strictly on training institutions only** with **`age` and `sex` included as protected covariates** (never refit on held-out institutions; unseen LOIO test institutions receive neutral batch parameters using training reference grand mean/variance only) $\to$ `SelectKBest(k=100)` or `PCA(30)`.
+7. `site_z_k100` / `site_z_pca30` *(replaces ComBat 1-for-1 without changing budget size)*: **Why ComBat was replaced:** In strict LOIO, an unseen held-out institution receives neutral batch parameters ($\gamma^* = 0, \delta^* = 1$, i.e., **no site-specific adjustment**), so ComBat harmonizes training institutions only and leaves test-site scanner offset uncorrected. Instead, **label-free within-institution standardization** (`within_institution_zscore`) $z$-scores every edge using strictly the target institution's own feature distribution ($\mu_s, \sigma_s$), applied **identically** to every training institution and the held-out institution (zero label access, zero cross-institution leakage), followed by in-fold `SelectKBest(k=100)` or `PCA(30)` fit on training sites only. *(Deployment note: assumes a multi-subject calibration cohort at the target site rather than a single uncalibrated scan.)*
 8. `strict_fd_020_pearson_k100` / `strict_fd_020_resid_k100`: **Stricter-FD training filter** fitted strictly on training scans with `mean_fd_mm <= 0.20 mm` (applied before feature selection/residualization/training; evaluated on all held-out test subjects for apples-to-apples outer comparison).
 9. `*_plus_motion`: Appends `[mean_fd_mm, max_disp_mm]` (standardized in-fold) directly to connectivity/harmonized features for direct with-vs-without-motion comparison.
 
@@ -107,14 +107,14 @@ Selected systematically across the `24` core representation/learner/balancing pa
 | `HYB_22` | `resid_k100` (`100`) | `l2_lr` | `class_weight` | Motion-deconfounded linear model |
 | `HYB_23` | `resid_k100` (`100`) | `hgb` | `adasyn` | Deconfounded HistGB + ADASYN post-`k=100` |
 | `HYB_24` | `resid_k100` (`100`) | `linear_svm` | `rus` | Deconfounded Platt SVM + undersampling |
-| `HYB_25` | `combat_k100` (`100`) | `l2_lr` | `class_weight` | In-fold ComBat (`age, sex` protected) + ANOVA `L2 LR` |
-| `HYB_26` | `combat_pca30` (`30`) | `l2_lr` | `smote` | In-fold ComBat (`age, sex` protected) + PCA(30) + SMOTE |
-| `HYB_27` | `combat_k100` (`100`) | `rf` | `class_weight` | In-fold ComBat (`age, sex` protected) + Balanced RF |
+| `HYB_25` | `site_z_k100` (`100`) | `l2_lr` | `class_weight` | Label-free within-site $z$-score + ANOVA `L2 LR` |
+| `HYB_26` | `site_z_pca30` (`30`) | `l2_lr` | `smote` | Label-free within-site $z$-score + PCA(30) + SMOTE |
+| `HYB_27` | `site_z_k100` (`100`) | `rf` | `class_weight` | Label-free within-site $z$-score + Balanced RF |
 | `HYB_28` | `strict_fd_020_pearson_k100` (`100`) | `rf` | `class_weight` | Stricter-FD (`<= 0.20 mm`) training filter + RF |
 | `HYB_29` | `strict_fd_020_resid_k100` (`100`) | `l2_lr` | `class_weight` | Stricter-FD (`<= 0.20 mm`) training filter + OLS resid LR |
 | `HYB_30` | `pearson_k100_plus_motion` (`102`) | `l2_lr` | `class_weight` | Direct with-motion counterpart to `HYB_12` / `HYB_22` |
 | `HYB_31` | `graph_deg_plus_motion` (`192`) | `l2_lr` | `class_weight` | Direct with-motion counterpart to `HYB_01` |
-| `HYB_32` | `combat_plus_motion` (`102`) | `l2_lr` | `class_weight` | Direct with-motion counterpart to `HYB_25` |
+| `HYB_32` | `site_z_k100_plus_motion` (`102`) | `l2_lr` | `class_weight` | Direct with-motion counterpart to `HYB_25` |
 
 ### 4.5 The 6 Pre-Declared Hybrid Ensembles (`ENS_01`–`ENS_06`)
 

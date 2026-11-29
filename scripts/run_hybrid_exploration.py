@@ -39,7 +39,6 @@ if _REPO_ROOT not in sys.path:
 
 from imblearn.over_sampling import ADASYN, BorderlineSMOTE, SMOTE
 from imblearn.under_sampling import RandomUnderSampler
-from neuroCombat import neuroCombat
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
@@ -124,15 +123,15 @@ BASE_CONFIGS: List[Tuple[str, str, str, str]] = [
     ("HYB_22", "resid_k100", "l2_lr", "class_weight"),
     ("HYB_23", "resid_k100", "hgb", "adasyn"),
     ("HYB_24", "resid_k100", "linear_svm", "rus"),
-    # Declared site-harmonization (ComBat with age+sex protected) & motion-handling variants:
-    ("HYB_25", "combat_k100", "l2_lr", "class_weight"),
-    ("HYB_26", "combat_pca30", "l2_lr", "smote"),
-    ("HYB_27", "combat_k100", "rf", "class_weight"),
+    # Declared label-free within-institution z-scoring & motion-handling variants:
+    ("HYB_25", "site_z_k100", "l2_lr", "class_weight"),
+    ("HYB_26", "site_z_pca30", "l2_lr", "smote"),
+    ("HYB_27", "site_z_k100", "rf", "class_weight"),
     ("HYB_28", "strict_fd_020_pearson_k100", "rf", "class_weight"),
     ("HYB_29", "strict_fd_020_resid_k100", "l2_lr", "class_weight"),
     ("HYB_30", "pearson_k100_plus_motion", "l2_lr", "class_weight"),
     ("HYB_31", "graph_deg_plus_motion", "l2_lr", "class_weight"),
-    ("HYB_32", "combat_plus_motion", "l2_lr", "class_weight"),
+    ("HYB_32", "site_z_k100_plus_motion", "l2_lr", "class_weight"),
 ]
 
 ENSEMBLE_CONFIGS: List[Tuple[str, str, bool]] = [
@@ -443,106 +442,29 @@ def fit_predict_baseline(
     return clf.predict_proba(X_te_s)[:, 1]
 
 
-class InFoldCombatHarmonizer:
+def within_institution_zscore(
+    X: np.ndarray,
+    institutions: np.ndarray,
+) -> np.ndarray:
     """
-    Site harmonization (ComBat via neuroCombat) fit strictly on training institutions
-    with protected biological covariates (age, sex), applied to held-out data using
-    training parameters only (never refit on held-out data).
-
-    For held-out rows from a training batch, applies training-estimated batch parameters
-    (gamma_star, delta_star). For an unseen institution in LOIO (batch not in training),
-    no test-site batch shift is estimated or leaked; neutral batch parameters (gamma=0,
-    delta=1) map features using strictly the training grand mean and pooled scale.
+    Label-free within-institution standardization: each edge/feature column is z-scored
+    using ONLY rows belonging to that target institution (zero labels, zero cross-site
+    fitting, zero leakage between training institutions and held-out institutions).
+    Columns with near-zero within-site standard deviation (< 1e-12) use scale = 1.0.
     """
-
-    def __init__(self) -> None:
-        self.estimates_: Optional[Dict[str, Any]] = None
-        self.cov_imputer_: Optional[SimpleImputer] = None
-        self.cov_scaler_: Optional[StandardScaler] = None
-        self.cov_beta_: Optional[np.ndarray] = None
-        self.cov_train_mean_mod_: Optional[np.ndarray] = None
-        self.batches_: List[str] = []
-
-    def fit_transform(
-        self,
-        X_tr: np.ndarray,
-        inst_tr: np.ndarray,
-        agesex_tr: np.ndarray,
-    ) -> np.ndarray:
-        """Fit ComBat strictly on training samples and return harmonized training matrix."""
-        self.cov_imputer_ = SimpleImputer(strategy="median")
-        as_tr = self.cov_imputer_.fit_transform(np.asarray(agesex_tr, dtype=np.float64))
-        inst_str = [str(s) for s in inst_tr]
-        df = pd.DataFrame(
-            {
-                "institution": inst_str,
-                "age": as_tr[:, 0],
-                "sex": np.round(as_tr[:, 1]).astype(np.int64),
-            }
-        )
-        cat_cols = ["sex"] if len(np.unique(df["sex"])) >= 2 else []
-        with redirect_stdout(io.StringIO()):
-            res = neuroCombat(
-                dat=np.asarray(X_tr, dtype=np.float64).T,
-                covars=df,
-                batch_col="institution",
-                continuous_cols=["age"],
-                categorical_cols=cat_cols if cat_cols else None,
-            )
-        self.estimates_ = res["estimates"]
-        self.batches_ = [str(b) for b in self.estimates_["batches"]]
-
-        # Fit protected covariate linear projection on training data for unseen-site transform
-        self.cov_scaler_ = StandardScaler()
-        cov_tr_s = self.cov_scaler_.fit_transform(as_tr)
-        stand_mean_col = np.asarray(self.estimates_["stand.mean"], dtype=np.float64)[:, 0]
-        X_centered = np.asarray(X_tr, dtype=np.float64) - stand_mean_col[None, :]
-        design_tr = np.column_stack([np.ones(len(cov_tr_s)), cov_tr_s])
-        self.cov_beta_, _, _, _ = np.linalg.lstsq(design_tr, X_centered, rcond=None)
-        return np.asarray(res["data"], dtype=np.float64).T
-
-    def transform(
-        self,
-        X_te: np.ndarray,
-        inst_te: np.ndarray,
-        agesex_te: np.ndarray,
-    ) -> np.ndarray:
-        """
-        Apply fitted ComBat training parameters to held-out data without refitting.
-        Known training batches receive (gamma_star, delta_star) adjustment preserving
-        (age, sex); unseen batches receive neutral (gamma=0, delta=1) using training
-        reference parameters only.
-        """
-        if self.estimates_ is None or self.cov_imputer_ is None or self.cov_scaler_ is None or self.cov_beta_ is None:
-            raise RuntimeError("InFoldCombatHarmonizer must be fit before transform")
-
-        est = self.estimates_
-        X_in = np.asarray(X_te, dtype=np.float64)
-        as_te = self.cov_imputer_.transform(np.asarray(agesex_te, dtype=np.float64))
-        cov_te_s = self.cov_scaler_.transform(as_te)
-        design_te = np.column_stack([np.ones(len(cov_te_s)), cov_te_s])
-
-        stand_mean_col = np.asarray(est["stand.mean"], dtype=np.float64)[:, 0]
-        var_pooled = np.asarray(est["var.pooled"], dtype=np.float64).reshape(-1)
-        std_pooled = np.sqrt(np.maximum(var_pooled, 1e-12))
-        gamma_star = np.asarray(est["gamma.star"], dtype=np.float64)
-        delta_star = np.asarray(est["delta.star"], dtype=np.float64)
-        batch_to_idx = {str(b): idx for idx, b in enumerate(self.batches_)}
-
-        mod_te = design_te @ self.cov_beta_
-        ref_center = stand_mean_col[None, :] + mod_te
-        s_te = (X_in - ref_center) / std_pooled[None, :]
-
-        out = np.empty_like(X_in)
-        for row_i, s_name in enumerate(inst_te):
-            b_idx = batch_to_idx.get(str(s_name))
-            if b_idx is not None:
-                s_adj = (s_te[row_i] - gamma_star[b_idx]) / np.sqrt(np.maximum(delta_star[b_idx], 1e-12))
-                out[row_i] = s_adj * std_pooled + ref_center[row_i]
-            else:
-                # Unseen site in LOIO: neutral (gamma=0, delta=1) with zero test-site refit
-                out[row_i] = s_te[row_i] * std_pooled + ref_center[row_i]
-        return out
+    X_in = np.asarray(X, dtype=np.float64)
+    inst_arr = np.asarray([str(s) for s in institutions])
+    if len(X_in) != len(inst_arr):
+        raise ValueError(f"X rows ({len(X_in)}) != institutions length ({len(inst_arr)})")
+    out = np.empty_like(X_in, dtype=np.float64)
+    for site in sorted(set(inst_arr.tolist())):
+        m = inst_arr == site
+        X_s = X_in[m]
+        mu = np.mean(X_s, axis=0)
+        sd = np.std(X_s, axis=0)
+        scale = np.where(sd < 1e-12, 1.0, sd)
+        out[m] = (X_s - mu[None, :]) / scale[None, :]
+    return out
 
 
 def extract_representation_for_split(
@@ -652,20 +574,16 @@ def extract_representation_for_split(
             trace["strict_fd_020_resid_ols_coeffs"] = np.array(ols_coeffs, copy=True)
         return X_tr_s, X_te_s
 
-    if rep_kind in {"combat_k100", "combat_pca30", "combat_plus_motion"}:
+    if rep_kind in {"site_z_k100", "site_z_pca30", "site_z_k100_plus_motion"}:
         if combat_tr is None or combat_te is None:
-            if inst_tr is None or inst_te is None or agesex_tr is None or agesex_te is None:
-                raise ValueError(f"{rep_kind} requires inst and agesex arrays or pre-harmonized combat matrices")
-            harm = InFoldCombatHarmonizer()
-            combat_tr = harm.fit_transform(X_edges_tr, inst_tr, agesex_tr)
-            combat_te = harm.transform(X_edges_te, inst_te, agesex_te)
-            if trace is not None and harm.estimates_ is not None:
-                trace["combat_gamma_star"] = np.array(harm.estimates_["gamma.star"], copy=True)
-                trace["combat_delta_star"] = np.array(harm.estimates_["delta.star"], copy=True)
-                trace["combat_stand_mean"] = np.array(harm.estimates_["stand.mean"][:, 0], copy=True)
-                trace["combat_var_pooled"] = np.array(harm.estimates_["var.pooled"], copy=True)
+            if inst_tr is None or inst_te is None:
+                raise ValueError(f"{rep_kind} requires inst arrays or pre-standardized site_z matrices")
+            combat_tr = within_institution_zscore(X_edges_tr, inst_tr)
+            combat_te = within_institution_zscore(X_edges_te, inst_te)
+            if trace is not None:
+                trace["site_z_tr"] = np.array(combat_tr, copy=True)
 
-        if rep_kind == "combat_pca30":
+        if rep_kind == "site_z_pca30":
             n_comp = max(2, min(30, combat_tr.shape[0] - 1, combat_tr.shape[1]))
             _audit_row_id_column(f"scaler:{rep_kind}", combat_tr, row_ids_tr, row_audit_hook)
             sc = StandardScaler()
@@ -681,7 +599,9 @@ def extract_representation_for_split(
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(combat_tr[:, indices])
         X_te_s = scaler.transform(combat_te[:, indices])
-        if rep_kind == "combat_plus_motion":
+        if trace is not None and rep_kind == "site_z_k100":
+            trace["site_z_k100_indices"] = np.array(indices, copy=True)
+        if rep_kind == "site_z_k100_plus_motion":
             _audit_row_id_column(f"scaler:{rep_kind}_motion", motion_tr, row_ids_tr, row_audit_hook)
             m_sc = StandardScaler()
             X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
@@ -1160,23 +1080,15 @@ def _fit_predict_split_candidates(
 
                 c_tr: Optional[np.ndarray] = None
                 c_te: Optional[np.ndarray] = None
-                if rep_kind.startswith("combat_"):
+                if rep_kind.startswith("site_z_"):
                     if combat_pair_cache is None:
                         if inst_all is None:
-                            raise ValueError("ComBat representations require inst_all")
-                        harm = InFoldCombatHarmonizer()
-                        c_tr = harm.fit_transform(
-                            pearson_edges_all[tr_idx], inst_all[tr_idx], agesex_all[tr_idx]
-                        )
-                        c_te = harm.transform(
-                            pearson_edges_all[te_idx], inst_all[te_idx], agesex_all[te_idx]
-                        )
+                            raise ValueError("Within-institution standardization requires inst_all")
+                        c_tr = within_institution_zscore(pearson_edges_all[tr_idx], inst_all[tr_idx])
+                        c_te = within_institution_zscore(pearson_edges_all[te_idx], inst_all[te_idx])
                         combat_pair_cache = (c_tr, c_te)
-                        if trace is not None and harm.estimates_ is not None:
-                            trace["combat_gamma_star"] = np.array(harm.estimates_["gamma.star"], copy=True)
-                            trace["combat_delta_star"] = np.array(harm.estimates_["delta.star"], copy=True)
-                            trace["combat_stand_mean"] = np.array(harm.estimates_["stand.mean"][:, 0], copy=True)
-                            trace["combat_var_pooled"] = np.array(harm.estimates_["var.pooled"], copy=True)
+                        if trace is not None:
+                            trace["site_z_tr"] = np.array(c_tr, copy=True)
                     else:
                         c_tr, c_te = combat_pair_cache
 
