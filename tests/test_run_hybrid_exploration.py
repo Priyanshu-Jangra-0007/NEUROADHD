@@ -261,41 +261,78 @@ class TestRunHybridExploration(unittest.TestCase):
         with self.assertRaises(ValueError):
             rhyb.apply_training_balancing(X_high, y_high, "smote")
 
-        # 2. Verify every balancing call in nested CV receives strictly training rows (never held-out)
+        # 2. Row-identity audit across EVERY resampler, scaler, PCA, and feature-selection call
+        #    in outer and inner folds (including strict_fd_020 configs)
         cohort = _make_synthetic_cohort(seed=11, n_per_site=30, signal_strength=0.4)
-        orig_fn = rhyb.apply_training_balancing
-        seen_train_sizes = []
+        n_total = len(cohort.labels)
+        row_lookup = {cohort.pearson_z_edges[i].tobytes(): i for i in range(n_total)}
+        self.assertEqual(len(row_lookup), n_total)
 
-        def _spy_balance(X_train, y_train, balancing_mode, seed=42, trace=None):
-            seen_train_sizes.append((X_train.shape[0], X_train.shape[1], balancing_mode))
-            return orig_fn(X_train, y_train, balancing_mode, seed=seed, trace=trace)
+        active_split = {}
+        seen_records = []
+        orig_split_fn = rhyb._fit_predict_split_candidates
 
-        with patch.object(rhyb, "apply_training_balancing", side_effect=_spy_balance):
+        def _row_hook(stage, X_with_id):
+            row_id_col = X_with_id[:, -1]
+            self.assertEqual(len(row_id_col), X_with_id.shape[0])
+            seen_ids = {int(round(v)) for v in row_id_col}
+            self.assertGreater(len(seen_ids), 0)
+            # Row-identity assertions: subset of training fold IDs & disjoint from held-out IDs
+            self.assertTrue(
+                seen_ids.issubset(active_split["train_ids"]),
+                f"{active_split['label']} {stage}: non-training IDs leaked: {seen_ids - active_split['train_ids']}",
+            )
+            self.assertTrue(
+                seen_ids.isdisjoint(active_split["heldout_ids"]),
+                f"{active_split['label']} {stage}: held-out IDs leaked: {seen_ids & active_split['heldout_ids']}",
+            )
+            # Secondary size check (excluding row-ID column)
+            n_rows = X_with_id.shape[0]
+            n_feat = X_with_id.shape[1] - 1
+            self.assertIn(n_rows, active_split["allowed_sizes"])
+            self.assertLessEqual(n_feat, 500)
+            seen_records.append((active_split["label"], stage, n_rows, n_feat))
+
+        def _spy_split(*args, **kwargs):
+            tr_idx = kwargs["tr_idx"] if "tr_idx" in kwargs else args[0]
+            te_idx = kwargs["te_idx"] if "te_idx" in kwargs else args[1]
+            pearson_edges = kwargs["pearson_edges_all"]
+            motion = kwargs["motion_all"]
+            fold_label = kwargs.get("fold_label", "split")
+
+            # Independently resolve subject row IDs from feature fingerprints (not trusting indices)
+            tr_ids = {row_lookup[pearson_edges[i].tobytes()] for i in tr_idx}
+            te_ids = {row_lookup[pearson_edges[i].tobytes()] for i in te_idx}
+            self.assertTrue(tr_ids.isdisjoint(te_ids))
+            fd_tr = motion[tr_idx, 0]
+            strict_tr_ids = {
+                row_lookup[pearson_edges[idx].tobytes()]
+                for idx, fd_val in zip(tr_idx, fd_tr)
+                if fd_val <= rhyb.STRICT_FD_CUTOFF_MM
+            }
+            active_split.clear()
+            active_split.update(
+                {
+                    "label": fold_label,
+                    "train_ids": tr_ids,
+                    "heldout_ids": te_ids,
+                    "strict_train_ids": strict_tr_ids,
+                    "allowed_sizes": {len(tr_ids), len(strict_tr_ids)},
+                }
+            )
+            return orig_split_fn(*args, **kwargs)
+
+        with patch.object(rhyb, "_fit_predict_split_candidates", side_effect=_spy_split):
             res = rhyb.run_nested_cohort_evaluation(
-                cohort=cohort, n_boot=10, seed=42, progress_fn=None
+                cohort=cohort, n_boot=10, seed=42, progress_fn=None, row_audit_hook=_row_hook
             )
 
-        self.assertGreater(len(seen_train_sizes), 0)
-        # 5 sites * 30 = 150 total; outer train has 120 rows (or strict FD<=0.20 subset),
-        # inner train has 90 rows (or strict FD<=0.20 subset) — never 150 or 30!
-        fd = cohort.motion_covariates[:, 0]
-        sites = sorted(set(cohort.institutions.tolist()))
-        allowed_train_sizes = {90, 120}
-        for o_site in sites:
-            o_tr = cohort.institutions != o_site
-            allowed_train_sizes.add(int(np.sum(o_tr & (fd <= rhyb.STRICT_FD_CUTOFF_MM))))
-            for i_site in sites:
-                if i_site == o_site:
-                    continue
-                i_tr = o_tr & (cohort.institutions != i_site)
-                allowed_train_sizes.add(int(np.sum(i_tr & (fd <= rhyb.STRICT_FD_CUTOFF_MM))))
-
-        seen_row_counts = set()
-        for n_rows, n_cols, _mode in seen_train_sizes:
-            seen_row_counts.add(n_rows)
-            self.assertIn(n_rows, allowed_train_sizes)
-            self.assertLessEqual(n_cols, 500)
-        self.assertTrue({90, 120}.issubset(seen_row_counts))
+        self.assertGreater(len(seen_records), 0)
+        fold_kinds = {lbl.split(":", 1)[0] for lbl, _, _, _ in seen_records}
+        self.assertEqual(fold_kinds, {"inner", "outer"})
+        prefixes = {stg.split(":", 1)[0] for _, stg, _, _ in seen_records}
+        self.assertTrue({"scaler", "pca", "feature_selection", "resampler_in", "resampler_out"}.issubset(prefixes))
+        self.assertTrue(any("strict_fd_020_" in stg for _, stg, _, _ in seen_records))
         for s_info in res["nested_overall"]["per_institution"].values():
             self.assertEqual(s_info["n_subjects"], 30)
 

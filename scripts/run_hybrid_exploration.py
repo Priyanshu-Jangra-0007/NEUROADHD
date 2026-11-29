@@ -253,18 +253,37 @@ def compute_graph_node_degrees(pearson_z_edges: np.ndarray) -> np.ndarray:
     return deg / float(max(1, k - 1))
 
 
+def _audit_row_id_column(
+    stage: str,
+    X: np.ndarray,
+    row_ids: Optional[np.ndarray],
+    hook: Optional[Callable[[str, np.ndarray], None]],
+) -> None:
+    """Pass a unique row-ID column alongside X to an optional verification hook without altering training math."""
+    if hook is None or row_ids is None:
+        return
+    X_arr = np.asarray(X, dtype=np.float64)
+    rid_arr = np.asarray(row_ids, dtype=np.float64).reshape(-1, 1)
+    if len(X_arr) != len(rid_arr):
+        raise ValueError(f"Row-ID length mismatch at {stage}: {len(X_arr)} vs {len(rid_arr)}")
+    hook(stage, np.hstack([X_arr, rid_arr]))
+
+
 def apply_training_balancing(
     X_train: np.ndarray,
     y_train: np.ndarray,
     balancing_mode: str,
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
+    row_ids_tr: Optional[np.ndarray] = None,
+    row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Apply resampling ONLY on post-dimension-reduction training arrays.
     Never called on held-out data or raw 17,955-edge connectivity vectors.
     """
     if balancing_mode in {"none", "class_weight"}:
+        _audit_row_id_column(f"resampler_passthrough:{balancing_mode}", X_train, row_ids_tr, row_audit_hook)
         return X_train, y_train
 
     if X_train.shape[1] > MAX_RESAMPLING_DIM:
@@ -272,6 +291,7 @@ def apply_training_balancing(
             f"Refusing resampling on high-dimensional input ({X_train.shape[1]} > {MAX_RESAMPLING_DIM})"
         )
 
+    _audit_row_id_column(f"resampler_in:{balancing_mode}", X_train, row_ids_tr, row_audit_hook)
     counts = np.bincount(y_train.astype(np.int64), minlength=2)
     min_cnt = int(np.min(counts))
     if min_cnt <= 1 or counts[0] == counts[1]:
@@ -296,6 +316,19 @@ def apply_training_balancing(
             X_res, y_res = X_train, y_train
         else:
             raise
+
+    if row_ids_tr is not None and row_audit_hook is not None:
+        if balancing_mode == "rus" and hasattr(sampler, "sample_indices_"):
+            res_rids = np.asarray(row_ids_tr)[sampler.sample_indices_]
+            _audit_row_id_column(f"resampler_out:{balancing_mode}", X_res, res_rids, row_audit_hook)
+        else:
+            # Oversamplers preserve original rows in [:len(X_train)]
+            _audit_row_id_column(
+                f"resampler_out:{balancing_mode}",
+                X_res[: len(X_train)],
+                row_ids_tr,
+                row_audit_hook,
+            )
 
     if trace is not None:
         trace["resampled_shape"] = X_res.shape
@@ -531,12 +564,15 @@ def extract_representation_for_split(
     combat_te: Optional[np.ndarray] = None,
     seed: int = DEFAULT_RANDOM_STATE,
     trace: Optional[Dict[str, Any]] = None,
+    row_ids_tr: Optional[np.ndarray] = None,
+    row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Compute representation (X_tr_rep, X_te_rep) with ALL label-dependent and unsupervised
     transforms (scaling, PCA, OLS motion residualization, ComBat, ANOVA k=100) fit strictly on training rows.
     """
     if rep_kind in {"graph_deg", "graph_deg_plus_motion"}:
+        _audit_row_id_column(f"scaler:{rep_kind}", graph_deg_tr, row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(graph_deg_tr)
         X_te_s = scaler.transform(graph_deg_te)
@@ -544,6 +580,7 @@ def extract_representation_for_split(
             trace["graph_deg_scaler_mean"] = np.array(scaler.mean_, copy=True)
             trace["graph_deg_scaler_scale"] = np.array(scaler.scale_, copy=True)
         if rep_kind == "graph_deg_plus_motion":
+            _audit_row_id_column(f"scaler:{rep_kind}_motion", motion_tr, row_ids_tr, row_audit_hook)
             m_sc = StandardScaler()
             X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
             X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
@@ -552,9 +589,11 @@ def extract_representation_for_split(
     if rep_kind in {"pca_30", "pca_60"}:
         n_target = 30 if rep_kind == "pca_30" else 60
         n_comp = max(2, min(n_target, X_edges_tr.shape[0] - 1, X_edges_tr.shape[1]))
+        _audit_row_id_column(f"scaler:{rep_kind}", X_edges_tr, row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(X_edges_tr)
         X_te_s = scaler.transform(X_edges_te)
+        _audit_row_id_column(f"pca:{rep_kind}", X_tr_s, row_ids_tr, row_audit_hook)
         pca = PCA(n_components=n_comp, random_state=seed)
         X_tr_p = pca.fit_transform(X_tr_s)
         X_te_p = pca.transform(X_te_s)
@@ -566,7 +605,9 @@ def extract_representation_for_split(
         return X_tr_p, X_te_p
 
     if rep_kind in {"pearson_k100", "strict_fd_020_pearson_k100", "pearson_k100_plus_motion"}:
+        _audit_row_id_column(f"feature_selection:{rep_kind}", X_edges_tr, row_ids_tr, row_audit_hook)
         indices = _select_k100_indices(X_edges_tr, y_tr)
+        _audit_row_id_column(f"scaler:{rep_kind}", X_edges_tr[:, indices], row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(X_edges_tr[:, indices])
         X_te_s = scaler.transform(X_edges_te[:, indices])
@@ -576,6 +617,7 @@ def extract_representation_for_split(
         elif trace is not None and rep_kind == "strict_fd_020_pearson_k100":
             trace["strict_fd_020_pearson_k100_indices"] = np.array(indices, copy=True)
         if rep_kind == "pearson_k100_plus_motion":
+            _audit_row_id_column(f"scaler:{rep_kind}_motion", motion_tr, row_ids_tr, row_audit_hook)
             m_sc = StandardScaler()
             X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
             X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
@@ -584,7 +626,9 @@ def extract_representation_for_split(
     if rep_kind == "tangent_k100":
         if tangent_tr is None or tangent_te is None:
             raise ValueError("tangent_k100 requires precomputed tangent_tr and tangent_te")
+        _audit_row_id_column(f"feature_selection:{rep_kind}", tangent_tr, row_ids_tr, row_audit_hook)
         indices = _select_k100_indices(tangent_tr, y_tr)
+        _audit_row_id_column(f"scaler:{rep_kind}", tangent_tr[:, indices], row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(tangent_tr[:, indices])
         X_te_s = scaler.transform(tangent_te[:, indices])
@@ -595,7 +639,9 @@ def extract_representation_for_split(
     if rep_kind in {"resid_k100", "strict_fd_020_resid_k100"}:
         X_tr_res, ols_coeffs = _fit_ols_motion_residualization(X_edges_tr, motion_tr)
         X_te_res = _apply_ols_motion_residualization(X_edges_te, motion_te, ols_coeffs)
+        _audit_row_id_column(f"feature_selection:{rep_kind}", X_tr_res, row_ids_tr, row_audit_hook)
         indices = _select_k100_indices(X_tr_res, y_tr)
+        _audit_row_id_column(f"scaler:{rep_kind}", X_tr_res[:, indices], row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(X_tr_res[:, indices])
         X_te_s = scaler.transform(X_te_res[:, indices])
@@ -621,17 +667,22 @@ def extract_representation_for_split(
 
         if rep_kind == "combat_pca30":
             n_comp = max(2, min(30, combat_tr.shape[0] - 1, combat_tr.shape[1]))
+            _audit_row_id_column(f"scaler:{rep_kind}", combat_tr, row_ids_tr, row_audit_hook)
             sc = StandardScaler()
             X_tr_cs = sc.fit_transform(combat_tr)
             X_te_cs = sc.transform(combat_te)
+            _audit_row_id_column(f"pca:{rep_kind}", X_tr_cs, row_ids_tr, row_audit_hook)
             pca = PCA(n_components=n_comp, random_state=seed)
             return pca.fit_transform(X_tr_cs), pca.transform(X_te_cs)
 
+        _audit_row_id_column(f"feature_selection:{rep_kind}", combat_tr, row_ids_tr, row_audit_hook)
         indices = _select_k100_indices(combat_tr, y_tr)
+        _audit_row_id_column(f"scaler:{rep_kind}", combat_tr[:, indices], row_ids_tr, row_audit_hook)
         scaler = StandardScaler()
         X_tr_s = scaler.fit_transform(combat_tr[:, indices])
         X_te_s = scaler.transform(combat_te[:, indices])
         if rep_kind == "combat_plus_motion":
+            _audit_row_id_column(f"scaler:{rep_kind}_motion", motion_tr, row_ids_tr, row_audit_hook)
             m_sc = StandardScaler()
             X_tr_s = np.hstack([X_tr_s, m_sc.fit_transform(motion_tr)])
             X_te_s = np.hstack([X_te_s, m_sc.transform(motion_te)])
@@ -922,6 +973,7 @@ def _fit_predict_split_candidates(
     trace: Optional[Dict[str, Any]] = None,
     fold_label: str = "split",
     conv_warnings_log: Optional[Dict[str, Dict[str, int]]] = None,
+    row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Dict[str, str]]:
     """
     Fit all 3 baselines and all 32 base configs strictly on `tr_idx` and predict on `te_idx`.
@@ -1009,12 +1061,26 @@ def _fit_predict_split_candidates(
                     combat_te=c_te,
                     seed=seed,
                     trace=trace,
+                    row_ids_tr=eff_tr_idx,
+                    row_audit_hook=row_audit_hook,
                 )
-                rep_cache[rep_kind] = (X_tr_rep, y_tr_eff, X_te_rep)
-            X_tr_rep, y_tr_eff, X_te_rep = rep_cache[rep_kind]
+                rep_cache[rep_kind] = (X_tr_rep, y_tr_eff, X_te_rep, eff_tr_idx)
+            X_tr_rep, y_tr_eff, X_te_rep, eff_tr_idx = rep_cache[rep_kind]
             cfg_trace = trace.setdefault("configs", {}).setdefault(cfg_id, {}) if trace is not None else None
             X_tr_bal, y_tr_bal = apply_training_balancing(
-                X_tr_rep, y_tr_eff, balancing_mode=balancing_mode, seed=seed, trace=cfg_trace
+                X_tr_rep,
+                y_tr_eff,
+                balancing_mode=balancing_mode,
+                seed=seed,
+                trace=cfg_trace,
+                row_ids_tr=eff_tr_idx,
+                row_audit_hook=row_audit_hook,
+            )
+            _audit_row_id_column(
+                f"scaler:learner_pipeline:{cfg_id}",
+                X_tr_rep,
+                eff_tr_idx,
+                row_audit_hook,
             )
             min_cnt_eff = int(np.min(np.bincount(y_tr_eff.astype(np.int64), minlength=2)))
             min_cnt_bal = int(np.min(np.bincount(y_tr_bal.astype(np.int64), minlength=2)))
@@ -1160,6 +1226,7 @@ def run_nested_cohort_evaluation(
     subject_covs: Optional[np.ndarray] = None,
     progress_fn: Optional[Callable[[str], None]] = print,
     trace_out: Optional[Dict[str, Any]] = None,
+    row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
 ) -> Dict[str, Any]:
     """
     Execute strict 5-outer x 4-inner nested LOIO evaluation across all 24 base configs,
@@ -1253,6 +1320,7 @@ def run_nested_cohort_evaluation(
                 trace=fold_trace.setdefault("inner_splits", {}).setdefault(inner_site, {}) if fold_trace is not None else None,
                 fold_label=f"inner:{outer_site}/{inner_site}",
                 conv_warnings_log=conv_warnings_log,
+                row_audit_hook=row_audit_hook,
             )
             for b, bp in b_in.items():
                 inner_oof_bas[b][in_val_mask] = bp
@@ -1287,6 +1355,7 @@ def run_nested_cohort_evaluation(
             trace=fold_trace.setdefault("outer_fit", {}) if fold_trace is not None else None,
             fold_label=f"outer:{outer_site}",
             conv_warnings_log=conv_warnings_log,
+            row_audit_hook=row_audit_hook,
         )
         for cid, err_msg in err_out.items():
             failed_candidates[cid] = err_msg
