@@ -74,7 +74,12 @@ def _make_synthetic_cohort(
 class TestRunHybridExploration(unittest.TestCase):
     def test_budget_limits_declared(self) -> None:
         self.assertEqual(len(rhyb.BASE_CONFIGS), 32)
-        self.assertLessEqual(len(rhyb.ENSEMBLE_CONFIGS), 6)
+        self.assertEqual(len(rhyb.ENSEMBLE_CONFIGS), 6)
+        conn_base = [cid for cid, rep, _, _ in rhyb.BASE_CONFIGS if not rep.endswith("_plus_motion")]
+        self.assertEqual(len(conn_base), 29)
+        plan_text = Path("docs/exploratory/HYBRID_PLAN.md").read_text(encoding="utf-8")
+        self.assertIn("`32` base configurations (`HYB_01`–`HYB_32`)", plan_text)
+        self.assertIn("`6` hybrid ensembles (`ENS_01`–`ENS_06`)", plan_text)
         self.assertEqual(rhyb.REQUIRED_FREEZE_TAG, "hybrid-frozen")
 
     def test_planted_signal_gives_nested_outer_auc_clearly_above_half(self) -> None:

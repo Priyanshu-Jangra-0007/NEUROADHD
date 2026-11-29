@@ -44,15 +44,15 @@ To prevent hyperparameter-selection optimism ("winner's curse") and threshold ov
    - Stacking logistic meta-learners (`LogisticRegression(C=1.0, class_weight="balanced", random_state=42)`) fitted strictly on inner OOF probabilities (and inner 4-fold cross-fitted OOF meta-probabilities for threshold selection)
    - **Decision threshold $\tau^* \in [0.05, 0.95]$** (`0.01` step): chosen strictly from **inner OOF predictions** maximizing inner OOF balanced accuracy (tie-break: closest to `0.50`). No outer test labels ever influence $\tau^*$.
 4. **Configuration Selection Inside Each Outer Fold:**
-   - The overall outer-nested winner (`NESTED_OVERALL`) selects the candidate from the full `24 + 6 = 30`-candidate budget achieving the highest **inner OOF ROC-AUC** (tie-break: inner OOF balanced accuracy, then canonical ID), applies its $S_{\text{train}}$-fitted pipeline and inner-selected $\tau^*_k$ to $S_{\text{outer}}$, and pools the 5 outer fold predictions.
-   - For diagnostic comparison, a connectivity-only outer-nested winner (`NESTED_CONN_ONLY`, selecting across the `24` base configs + `ENS_01..03`) is also reported alongside all individual configurations evaluated under the exact same outer LOIO protocol.
+   - The overall outer-nested winner (`NESTED_OVERALL`) selects the candidate from the full **`32` base + `6` hybrid ensemble = `38`-candidate** budget achieving the highest **inner OOF ROC-AUC** (tie-break: inner OOF balanced accuracy, then canonical ID), applies its $S_{\text{train}}$-fitted pipeline and inner-selected $\tau^*_k$ to $S_{\text{outer}}$, and pools the 5 outer fold predictions.
+   - For diagnostic comparison, a connectivity-only outer-nested winner (`NESTED_CONN_ONLY`, selecting across the `29` connectivity-only base configs `HYB_01`–`HYB_29` + `ENS_01..03` = `32` candidates, excluding `*_plus_motion` and covariate ensembles) is also reported alongside all individual configurations evaluated under the exact same outer LOIO protocol.
 
 ---
 
-## 4. Explicit Fixed Budget (`32` Base Configs + `6` Hybrids)
+## 4. Explicit Fixed Budget (`32` Base Configs + `6` Hybrids; Exceeds Initial `30`-Base Cap by `+2`)
 
-> **Budget Update Note (`24 -> 32` Base Configs, `+2` Above the Initial 30-Config Cap):**  
-> The base budget is explicitly expanded from `24` to **`32` pre-declared configurations** (`HYB_01`–`HYB_32`, plus `6` hybrid ensembles `ENS_01`–`ENS_06`; **zero free grids**) strictly to incorporate: (i) label-free within-institution edge $z$-scoring (`site_z_k100`, `site_z_pca30`, `HYB_25`–`HYB_27`, swapped 1-for-1 for `ComBat`), (ii) stricter in-fold low-motion training subsets (`mean FD <= 0.20 mm`: `HYB_28`–`HYB_29`), and (iii) matched `"with motion as a feature"` comparators (`HYB_30`–`HYB_32`) paired against `"without motion"` (`HYB_12`, `HYB_01`, `HYB_25`) and motion-residualized (`HYB_22`). Every candidate uses `random_state = 42`.
+> **Budget Justification (`24 -> 32` Base Configurations, `+2` Above the Initial `<= 30` Base Cap, `<= 6` Ensembles Preserved):**  
+> The runner and protocol both fix **`32` base configurations (`HYB_01`–`HYB_32`)** and **`6` hybrid ensembles (`ENS_01`–`ENS_06`)** (**`38` total candidates; zero free grids**). Exceeding the initial `30`-base target by `+2` is pre-declared and strictly confined to three targeted methodological controls on top of the `24` core representation/learner/balancing configs (`HYB_01`–`HYB_24`): (i) `3` label-free within-institution $z$-scoring configs (`HYB_25`–`HYB_27`, replacing ComBat 1-for-1), (ii) `2` stricter low-motion training subsets (`mean FD <= 0.20 mm`: `HYB_28`–`HYB_29`), and (iii) `3` paired `"with motion"` ablation comparators (`HYB_30`–`HYB_32`) matched to `"without motion"` (`HYB_12`, `HYB_01`, `HYB_25`) and OLS-residualized (`HYB_22`). Every candidate uses `random_state = 42`.
 
 ### 4.1 Feature Representations (Including Within-Site Standardization & Motion Variants)
 1. `pearson_k100`: Fisher-$z$ Pearson upper-triangle edges ($17,955$) $\to$ in-fold `SelectKBest(f_classif, k=100)` ($100$ features)

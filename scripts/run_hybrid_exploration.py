@@ -1275,8 +1275,8 @@ def run_nested_cohort_evaluation(
     row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
 ) -> Dict[str, Any]:
     """
-    Execute strict 5-outer x 4-inner nested LOIO evaluation across all 24 base configs,
-    6 hybrid ensembles, and 3 non-imaging baselines on one cohort.
+    Execute strict 5-outer x 4-inner nested LOIO evaluation across all 32 base configs,
+    6 hybrid ensembles (38 total candidates), and 3 non-imaging baselines on one cohort.
     """
     t0 = time.perf_counter()
     fail_set = set(failing_config_ids or ())
@@ -1314,7 +1314,9 @@ def run_nested_cohort_evaluation(
     all_base_ids = [cid for cid, _, _, _ in BASE_CONFIGS]
     all_ens_ids = [eid for eid, _, _ in ENSEMBLE_CONFIGS]
     all_cand_ids = all_base_ids + all_ens_ids
-    conn_only_ids = all_base_ids + [eid for eid, _, uses_cov in ENSEMBLE_CONFIGS if not uses_cov]
+    conn_only_ids = [
+        cid for cid, rep, _, _ in BASE_CONFIGS if not rep.endswith("_plus_motion")
+    ] + [eid for eid, _, uses_cov in ENSEMBLE_CONFIGS if not uses_cov]
 
     outer_probs: Dict[str, np.ndarray] = {k: np.full(n_subj, np.nan, dtype=np.float64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
     outer_preds: Dict[str, np.ndarray] = {k: np.full(n_subj, -1, dtype=np.int64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
