@@ -12,19 +12,20 @@
 
 | Component | Path | SHA-256 Checksum |
 | :--- | :--- | :--- |
-| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `002e0782d95cc5bb1a8cebcb6965c21ba6f432d0498bbf35a0e9874a8ee870de` |
-| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `a8bfbf265811dbe82bc7968274f872b5eee2bdecc8895fd6a7bc78e665a2a1fa` |
-| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `0db293789276f9a77d6545d6c4c1ae265bd7f091ca6c179824c0645de494385c` |
+| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `fbe08906bbf78a90b5959a4e5d9a8903cf591421c38da3056b7d5d8713604185` |
+| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `c238c76b3be93d19082e6f77ee589614c585d80fd2aeb762aec3597d18ea0cec` |
+| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `fbb4855f7f91e841e134e153ef5592fc2573aa3b54206856c6e6d3c63a7bedbe` |
 
 ---
 
-## 2. Hard Guards Verification
+## 2. Hard Guards & Two-Pool Selection Contract
 
 [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) enforces three mandatory guards inside `enforce_hybrid_guards(...)` prior to reading any phenotype/label file:
 1. **CLI Intent Guard:** Refuses execution unless `--execute-real` is passed explicitly.
 2. **Git Tag Ancestry Guard:** Verifies via `git merge-base --is-ancestor hybrid-frozen HEAD` that the annotated tag `hybrid-frozen` exists and is an ancestor of `HEAD`.
 3. **Runtime SHA-256 Checksum Guard:** Parses the expected checksums of `docs/exploratory/HYBRID_PLAN.md`, `scripts/run_hybrid_exploration.py`, and `tests/test_run_hybrid_exploration.py` from this file (`docs/exploratory/HYBRID_FREEZE_PROPOSAL.md`) and refuses `--execute-real` unless all three files match byte-for-byte.
-4. **Privacy & Output Invariants:** Never prints subject IDs; stdout prints only `[nested ...]` progress lines; results JSON is strictly write-once (`NeuroADHD/data/athena/results/hybrid_results.json`); checkpoint is null-only (`completed_cohorts` + `null_only: true`).
+4. **Two Pre-Registered Disjoint Pools (`97.5%` CIs vs. `motion_age_sex` ONLY):** Nested inner-LOIO selection runs separately inside `Q1_CONN_ONLY_IDS` (`32` connectivity-only candidates: `HYB_01`–`HYB_29` + `ENS_01`–`ENS_03`) and `Q2_COV_INCLUDED_IDS` (`6` covariate-including candidates: `HYB_30`–`HYB_32` + `ENS_04`–`ENS_06`), issuing separate improvement verdicts using `97.5%` paired-bootstrap intervals (`[1.25%, 98.75%]`).
+5. **Privacy & Output Invariants:** Never prints subject IDs; stdout prints only `[nested ...]` progress lines; results JSON is strictly write-once (`NeuroADHD/data/athena/results/hybrid_results.json`); checkpoint is null-only (`completed_cohorts` + `null_only: true`).
 
 ---
 
@@ -48,14 +49,14 @@ caffeinate -dimsu ./NeuroADHD/.venv/bin/python scripts/run_hybrid_exploration.py
 ## 4. Rehearsal Resource Profile & Runtime Estimate
 
 Measured via `--rehearsal --n-boot 50` on the real label-free cache (`exploratory_label_free_cache.npz`) with synthetic stratified 45%-positive labels (`n_workers = 1`):
-- **All Rehearsal Stages:** `load_label_free_inputs` (`0.087 s`, PASS), `build_cohorts` (`0.061 s`, PASS), `run_full_hybrid_analysis` (`726.757 s`, PASS), `write_rehearsal_results` (PASS); `0` failed configs in both `primary_564` and `all_620`.
+- **All Rehearsal Stages:** `load_label_free_inputs` (`0.115 s`, PASS), `build_cohorts` (`0.096 s`, PASS), `run_full_hybrid_analysis` (`710.458 s`, PASS), `write_rehearsal_results` (PASS); `0` failed configs in both `primary_564` and `all_620`.
 - **Warnings (`warning_counts_by_category`):** `0` total warnings (`0` `ConvergenceWarning` across all configs and folds in both `primary_564` and `all_620`).
-- **Peak Memory (`resource.getrusage`):** `peak_rss_mb = 1909.56 MB` (~`1.86 GiB` on `8 GiB` host), `child_max_rss_mb = 1.0 MB`.
+- **Peak Memory (`resource.getrusage`):** `peak_rss_mb = 1804.77 MB` (~`1.76 GiB` on `8 GiB` host), `child_max_rss_mb = 1.0 MB`.
 - **Rehearsal Phase Timings (`n_boot = 50`):**
-  - `cov_precompute_sec`: `0.438 s`
-  - `primary_564`: `tangent_precompute_sec = 208.478 s`, `nested_loio_sec = 136.138 s`, `bootstrap_sec = 3.439 s` (`total_cohort_sec = 348.107 s`)
-  - `all_620`: `tangent_precompute_sec = 216.576 s`, `nested_loio_sec = 157.606 s`, `bootstrap_sec = 3.653 s` (`total_cohort_sec = 378.128 s`)
+  - `cov_precompute_sec`: `0.363 s`
+  - `primary_564`: `tangent_precompute_sec = 206.51 s`, `nested_loio_sec = 136.624 s`, `bootstrap_sec = 3.434 s` (`total_cohort_sec = 346.622 s`)
+  - `all_620`: `tangent_precompute_sec = 207.642 s`, `nested_loio_sec = 152.065 s`, `bootstrap_sec = 3.573 s` (`total_cohort_sec = 363.329 s`)
 - **Extrapolated Total for Real Run (`n_boot = 2000`, `n_workers = 1` — *ESTIMATE*):**
-  - `primary_564` estimate: **`~482.2 s`** (~`8.04 min`)
-  - `all_620` estimate: **`~520.3 s`** (~`8.67 min`)
-  - **Total estimated runtime:** **`~1002.9 s` (`~16.72 min`, *estimate*)** — well below the `4 hour` ceiling (policy: if extrapolated runtime exceeded `4 hours`, stop before freezing/running and propose budget/bootstrap reductions).
+  - `primary_564` estimate: **`~480.5 s`** (~`8.01 min`)
+  - `all_620` estimate: **`~502.6 s`** (~`8.38 min`)
+  - **Total estimated runtime:** **`~983.5 s` (`~16.39 min`, *estimate*)** — well below the `4 hour` ceiling (policy: if extrapolated runtime exceeded `4 hours`, stop before freezing/running and propose budget/bootstrap reductions).
