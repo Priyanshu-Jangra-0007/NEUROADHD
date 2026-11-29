@@ -118,4 +118,29 @@ class HybridSlowRehearsalTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    import time as _time
+
+    class _TimedTextTestResult(unittest.TextTestResult):
+        def startTest(self, test: unittest.TestCase) -> None:
+            self._t0 = _time.perf_counter()
+            super().startTest(test)
+
+        def addSuccess(self, test: unittest.TestCase) -> None:
+            dt = _time.perf_counter() - self._t0
+            super().addSuccess(test)
+            self.stream.writeln(f"[timing] {test.id()}: PASS ({dt:.2f}s)")
+
+        def addFailure(self, test: unittest.TestCase, err) -> None:
+            dt = _time.perf_counter() - self._t0
+            super().addFailure(test, err)
+            self.stream.writeln(f"[timing] {test.id()}: FAIL ({dt:.2f}s)")
+
+        def addError(self, test: unittest.TestCase, err) -> None:
+            dt = _time.perf_counter() - self._t0
+            super().addError(test, err)
+            self.stream.writeln(f"[timing] {test.id()}: ERROR ({dt:.2f}s)")
+
+    unittest.main(
+        verbosity=2,
+        testRunner=unittest.TextTestRunner(verbosity=2, resultclass=_TimedTextTestResult),
+    )

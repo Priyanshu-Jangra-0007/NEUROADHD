@@ -86,6 +86,7 @@ FROZEN_ARTIFACT_PATHS: Tuple[str, ...] = (
     "docs/exploratory/HYBRID_PLAN.md",
     "scripts/run_hybrid_exploration.py",
     "tests/test_run_hybrid_exploration.py",
+    "scripts/run_hybrid_slow_tests.py",
 )
 MAX_RESAMPLING_DIM = 500
 STRICT_FD_CUTOFF_MM = 0.20

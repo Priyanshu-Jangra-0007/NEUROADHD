@@ -622,6 +622,7 @@ class TestRunHybridExploration(unittest.TestCase):
                 "docs/exploratory/HYBRID_PLAN.md": "# plan v1\n",
                 "scripts/run_hybrid_exploration.py": "# runner v1\n",
                 "tests/test_run_hybrid_exploration.py": "# tests v1\n",
+                "scripts/run_hybrid_slow_tests.py": "# slow tests v1\n",
             }
             hashes = {}
             for rel, content in files.items():
@@ -640,6 +641,9 @@ class TestRunHybridExploration(unittest.TestCase):
                 + "` |\n"
                 "| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `"
                 + hashes["tests/test_run_hybrid_exploration.py"]
+                + "` |\n"
+                "| **Slow Rehearsal Tests** | [`scripts/run_hybrid_slow_tests.py`](../../scripts/run_hybrid_slow_tests.py) | `"
+                + hashes["scripts/run_hybrid_slow_tests.py"]
                 + "` |\n",
                 encoding="utf-8",
             )

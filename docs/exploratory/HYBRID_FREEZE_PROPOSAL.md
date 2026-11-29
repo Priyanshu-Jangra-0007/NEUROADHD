@@ -13,8 +13,9 @@
 | Component | Path | SHA-256 Checksum |
 | :--- | :--- | :--- |
 | **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `fbe08906bbf78a90b5959a4e5d9a8903cf591421c38da3056b7d5d8713604185` |
-| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `c238c76b3be93d19082e6f77ee589614c585d80fd2aeb762aec3597d18ea0cec` |
-| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `fbb4855f7f91e841e134e153ef5592fc2573aa3b54206856c6e6d3c63a7bedbe` |
+| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `24b0458e7e908cef5c9aa02f2544d5acccc957fc0cec20e366237aef3ba37182` |
+| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `7612553a6b21ec5771a3e1a1c78dfdc1614d80ab1ffe7bd3aae72d7e58b0d7ce` |
+| **Slow Rehearsal Tests** | [`scripts/run_hybrid_slow_tests.py`](../../scripts/run_hybrid_slow_tests.py) | `e821e78e4e87bd3725740e087b00da4311b0e15b947fa8ffb0add07076fd433d` |
 
 ---
 
@@ -23,7 +24,7 @@
 [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) enforces three mandatory guards inside `enforce_hybrid_guards(...)` prior to reading any phenotype/label file:
 1. **CLI Intent Guard:** Refuses execution unless `--execute-real` is passed explicitly.
 2. **Git Tag Ancestry Guard:** Verifies via `git merge-base --is-ancestor hybrid-frozen HEAD` that the annotated tag `hybrid-frozen` exists and is an ancestor of `HEAD`.
-3. **Runtime SHA-256 Checksum Guard:** Parses the expected checksums of `docs/exploratory/HYBRID_PLAN.md`, `scripts/run_hybrid_exploration.py`, and `tests/test_run_hybrid_exploration.py` from this file (`docs/exploratory/HYBRID_FREEZE_PROPOSAL.md`) and refuses `--execute-real` unless all three files match byte-for-byte.
+3. **Runtime SHA-256 Checksum Guard:** Parses the expected checksums of `docs/exploratory/HYBRID_PLAN.md`, `scripts/run_hybrid_exploration.py`, `tests/test_run_hybrid_exploration.py`, and `scripts/run_hybrid_slow_tests.py` from this file (`docs/exploratory/HYBRID_FREEZE_PROPOSAL.md`) and refuses `--execute-real` unless all four files match byte-for-byte.
 4. **Two Pre-Registered Disjoint Pools (`97.5%` CIs vs. `motion_age_sex` ONLY):** Nested inner-LOIO selection runs separately inside `Q1_CONN_ONLY_IDS` (`32` connectivity-only candidates: `HYB_01`–`HYB_29` + `ENS_01`–`ENS_03`) and `Q2_COV_INCLUDED_IDS` (`6` covariate-including candidates: `HYB_30`–`HYB_32` + `ENS_04`–`ENS_06`), issuing separate improvement verdicts using `97.5%` paired-bootstrap intervals (`[1.25%, 98.75%]`).
 5. **Privacy & Output Invariants:** Never prints subject IDs; stdout prints only `[nested ...]` progress lines; results JSON is strictly write-once (`NeuroADHD/data/athena/results/hybrid_results.json`); checkpoint is null-only (`completed_cohorts` + `null_only: true`).
 
