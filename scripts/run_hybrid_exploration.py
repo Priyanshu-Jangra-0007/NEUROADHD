@@ -147,8 +147,23 @@ ENSEMBLE_CONFIGS: List[Tuple[str, str, bool]] = [
 DIVERSE_CONN_IDS: Tuple[str, ...] = ("HYB_01", "HYB_06", "HYB_11", "HYB_17", "HYB_21")
 STACK_CONN_IDS: Tuple[str, ...] = ("HYB_01", "HYB_06", "HYB_11", "HYB_14", "HYB_17", "HYB_21")
 
-assert len(BASE_CONFIGS) <= 32, "Declared fixed budget: 32 base configurations"
-assert len(ENSEMBLE_CONFIGS) <= 6, "Budget limit: <= 6 hybrid ensembles"
+# Pre-registered question pools (separate nested selection within each disjoint pool)
+Q1_CONN_ONLY_IDS: Tuple[str, ...] = tuple(
+    [cid for cid, rep, _, _ in BASE_CONFIGS if not rep.endswith("_plus_motion")]
+    + [eid for eid, _, uses_cov in ENSEMBLE_CONFIGS if not uses_cov]
+)
+Q2_COV_INCLUDED_IDS: Tuple[str, ...] = tuple(
+    [cid for cid, rep, _, _ in BASE_CONFIGS if rep.endswith("_plus_motion")]
+    + [eid for eid, _, uses_cov in ENSEMBLE_CONFIGS if uses_cov]
+)
+IMPROVEMENT_COMPARATOR_BASELINE: str = "motion_age_sex"
+PAIRED_CI_LEVEL: float = 0.975  # Bonferroni-adjusted 97.5% CIs (two pre-registered questions Q1 & Q2)
+
+assert len(BASE_CONFIGS) == 32, "Declared fixed budget: 32 base configurations"
+assert len(ENSEMBLE_CONFIGS) == 6, "Budget limit: 6 hybrid ensembles"
+assert len(Q1_CONN_ONLY_IDS) == 32, "Q1 pool must contain 32 connectivity-only candidates"
+assert len(Q2_COV_INCLUDED_IDS) == 6, "Q2 pool must contain 6 covariate-including candidates"
+assert set(Q1_CONN_ONLY_IDS).isdisjoint(set(Q2_COV_INCLUDED_IDS)), "Q1 and Q2 pools must be disjoint"
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -669,14 +684,24 @@ def compute_binary_metrics(
     }
 
 
+def _ci_percentiles(ci_level: float) -> Tuple[float, float]:
+    """Convert two-sided confidence level (e.g. 0.975 -> 1.25, 98.75) to numpy percentiles."""
+    if not (0.5 < float(ci_level) < 1.0):
+        raise ValueError(f"ci_level must be in (0.5, 1.0); got {ci_level}")
+    tail = 50.0 * (1.0 - float(ci_level))
+    return tail, 100.0 - tail
+
+
 def _bootstrap_metric_ci(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     y_pred: np.ndarray,
     n_boot: int,
     seed: int,
+    ci_level: float = PAIRED_CI_LEVEL,
 ) -> Dict[str, Any]:
-    """Compute point estimates and 95% stratified bootstrap CIs for all binary classification metrics."""
+    """Compute point estimates and stratified bootstrap CIs (default 97.5%) for all binary metrics."""
+    lo_pct, hi_pct = _ci_percentiles(ci_level)
     point = compute_binary_metrics(y_true, y_prob, y_pred)
     y_t = y_true.astype(np.int64)
     pos_idx = np.where(y_t == 1)[0]
@@ -684,6 +709,7 @@ def _bootstrap_metric_ci(
     if len(pos_idx) == 0 or len(neg_idx) == 0 or n_boot <= 0:
         return {
             **point,
+            "ci_level": float(ci_level),
             "roc_auc_ci": [point["roc_auc"], point["roc_auc"]],
             "accuracy_ci": [point["accuracy"], point["accuracy"]],
             "balanced_accuracy_ci": [point["balanced_accuracy"], point["balanced_accuracy"]],
@@ -710,8 +736,9 @@ def _bootstrap_metric_ci(
             buf[k][b] = m[k]
 
     out: Dict[str, Any] = dict(point)
+    out["ci_level"] = float(ci_level)
     for k in keys:
-        lo, hi = np.percentile(buf[k], [2.5, 97.5])
+        lo, hi = np.percentile(buf[k], [lo_pct, hi_pct])
         out[f"{k}_ci"] = [float(lo), float(hi)]
     maj = point["majority_class_acc"]
     out["acc_minus_majority"] = float(point["accuracy"] - maj)
@@ -730,8 +757,10 @@ def _paired_bootstrap_vs_cov(
     y_pred_cov: np.ndarray,
     n_boot: int,
     seed: int,
+    ci_level: float = PAIRED_CI_LEVEL,
 ) -> Dict[str, Any]:
-    """Compute paired bootstrap differences (AUC, Accuracy, Balanced Accuracy) against covariate baseline."""
+    """Compute paired bootstrap differences vs motion+age+sex baseline alone."""
+    lo_pct, hi_pct = _ci_percentiles(ci_level)
     m_a = compute_binary_metrics(y_true, y_prob_a, y_pred_a)
     m_b = compute_binary_metrics(y_true, y_prob_cov, y_pred_cov)
     d_auc = m_a["roc_auc"] - m_b["roc_auc"]
@@ -742,6 +771,7 @@ def _paired_bootstrap_vs_cov(
     neg_idx = np.where(y_true == 0)[0]
     if len(pos_idx) == 0 or len(neg_idx) == 0 or n_boot <= 0:
         return {
+            "ci_level": float(ci_level),
             "delta_auc": d_auc,
             "delta_auc_ci": [d_auc, d_auc],
             "delta_accuracy": d_acc,
@@ -767,14 +797,15 @@ def _paired_bootstrap_vs_cov(
         b_bacc[b] = ma["balanced_accuracy"] - mb["balanced_accuracy"]
 
     return {
+        "ci_level": float(ci_level),
         "delta_auc": float(d_auc),
-        "delta_auc_ci": [float(np.percentile(b_auc, 2.5)), float(np.percentile(b_auc, 97.5))],
+        "delta_auc_ci": [float(np.percentile(b_auc, lo_pct)), float(np.percentile(b_auc, hi_pct))],
         "delta_accuracy": float(d_acc),
-        "delta_accuracy_ci": [float(np.percentile(b_acc, 2.5)), float(np.percentile(b_acc, 97.5))],
+        "delta_accuracy_ci": [float(np.percentile(b_acc, lo_pct)), float(np.percentile(b_acc, hi_pct))],
         "delta_balanced_accuracy": float(d_bacc),
         "delta_balanced_accuracy_ci": [
-            float(np.percentile(b_bacc, 2.5)),
-            float(np.percentile(b_bacc, 97.5)),
+            float(np.percentile(b_bacc, lo_pct)),
+            float(np.percentile(b_bacc, hi_pct)),
         ],
     }
 
@@ -789,11 +820,13 @@ def _institution_bootstrap_ci(
     cov_pred: np.ndarray,
     n_boot: int,
     seed: int,
+    ci_level: float = PAIRED_CI_LEVEL,
 ) -> Dict[str, Any]:
     """
     Institution-level cluster bootstrap (resampling the 5 institutions with replacement).
     More conservative than subject-level resampling; skips degenerate 1-class draws via nanpercentile.
     """
+    lo_pct, hi_pct = _ci_percentiles(ci_level)
     point = compute_binary_metrics(y_true, m_prob, m_pred)
     cov_pt = compute_binary_metrics(y_true, cov_prob, cov_pred)
     d_auc = point["roc_auc"] - cov_pt["roc_auc"]
@@ -805,6 +838,7 @@ def _institution_bootstrap_ci(
     if len(site_list) < 2 or n_boot <= 0:
         return {
             "n_institutions": len(site_list),
+            "ci_level": float(ci_level),
             "roc_auc_ci": [point["roc_auc"], point["roc_auc"]],
             "accuracy_ci": [point["accuracy"], point["accuracy"]],
             "balanced_accuracy_ci": [point["balanced_accuracy"], point["balanced_accuracy"]],
@@ -840,12 +874,13 @@ def _institution_bootstrap_ci(
         valid = arr[np.isfinite(arr)]
         if len(valid) == 0:
             return [float(fallback), float(fallback)]
-        lo, hi = np.percentile(valid, [2.5, 97.5])
+        lo, hi = np.percentile(valid, [lo_pct, hi_pct])
         return [float(lo), float(hi)]
 
     acc_ci = _nan_ci(buf["accuracy"], point["accuracy"])
     return {
         "n_institutions": n_sites,
+        "ci_level": float(ci_level),
         "roc_auc_ci": _nan_ci(buf["roc_auc"], point["roc_auc"]),
         "accuracy_ci": acc_ci,
         "balanced_accuracy_ci": _nan_ci(buf["balanced_accuracy"], point["balanced_accuracy"]),
@@ -866,12 +901,14 @@ def _within_institution_mean_auc_bootstrap(
     cov_prob: np.ndarray,
     n_boot: int,
     seed: int,
+    ci_level: float = PAIRED_CI_LEVEL,
 ) -> Dict[str, Any]:
     """
     Paired bootstrap resampling subjects stratified WITHIN each institution:
     each resample recomputes per-site ROC-AUCs and averages across institutions.
     Immune to cross-site prevalence confounding.
     """
+    lo_pct, hi_pct = _ci_percentiles(ci_level)
     site_list = list(unique_sites)
     y_t = y_true.astype(np.int64)
     site_model_aucs: Dict[str, float] = {}
@@ -891,6 +928,7 @@ def _within_institution_mean_auc_bootstrap(
     if n_boot <= 0 or any(len(p) == 0 or len(n) == 0 for p, n in site_pos_neg):
         return {
             "n_institutions": len(site_list),
+            "ci_level": float(ci_level),
             "mean_site_roc_auc": mean_m,
             "mean_site_roc_auc_ci": [mean_m, mean_m],
             "cov_mean_site_roc_auc": mean_c,
@@ -920,16 +958,17 @@ def _within_institution_mean_auc_bootstrap(
 
     return {
         "n_institutions": n_sites,
+        "ci_level": float(ci_level),
         "mean_site_roc_auc": mean_m,
         "mean_site_roc_auc_ci": [
-            float(np.percentile(b_mean_m, 2.5)),
-            float(np.percentile(b_mean_m, 97.5)),
+            float(np.percentile(b_mean_m, lo_pct)),
+            float(np.percentile(b_mean_m, hi_pct)),
         ],
         "cov_mean_site_roc_auc": mean_c,
         "delta_mean_site_auc": delta_mean,
         "delta_mean_site_auc_ci": [
-            float(np.percentile(b_delta, 2.5)),
-            float(np.percentile(b_delta, 97.5)),
+            float(np.percentile(b_delta, lo_pct)),
+            float(np.percentile(b_delta, hi_pct)),
         ],
         "n_sites_beating_cov": n_sites_beating_cov,
         "n_sites_total": n_sites,
@@ -1273,10 +1312,15 @@ def run_nested_cohort_evaluation(
     progress_fn: Optional[Callable[[str], None]] = print,
     trace_out: Optional[Dict[str, Any]] = None,
     row_audit_hook: Optional[Callable[[str, np.ndarray], None]] = None,
+    ci_level: float = PAIRED_CI_LEVEL,
 ) -> Dict[str, Any]:
     """
-    Execute strict 5-outer x 4-inner nested LOIO evaluation across all 32 base configs,
-    6 hybrid ensembles (38 total candidates), and 3 non-imaging baselines on one cohort.
+    Execute strict 5-outer x 4-inner nested LOIO evaluation across two pre-registered
+    disjoint candidate pools:
+      - Q1 (`Q1_CONN_ONLY_IDS`, 32 connectivity-only candidates)
+      - Q2 (`Q2_COV_INCLUDED_IDS`, 6 covariate-including candidates)
+    Nested selection runs separately inside each pool, and each pool receives its own
+    improvement verdict vs. `motion_age_sex` using `ci_level` (default 97.5% CIs).
     """
     t0 = time.perf_counter()
     fail_set = set(failing_config_ids or ())
@@ -1314,21 +1358,21 @@ def run_nested_cohort_evaluation(
     all_base_ids = [cid for cid, _, _, _ in BASE_CONFIGS]
     all_ens_ids = [eid for eid, _, _ in ENSEMBLE_CONFIGS]
     all_cand_ids = all_base_ids + all_ens_ids
-    conn_only_ids = [
-        cid for cid, rep, _, _ in BASE_CONFIGS if not rep.endswith("_plus_motion")
-    ] + [eid for eid, _, uses_cov in ENSEMBLE_CONFIGS if not uses_cov]
+    q1_pool_ids = list(Q1_CONN_ONLY_IDS)
+    q2_pool_ids = list(Q2_COV_INCLUDED_IDS)
 
     outer_probs: Dict[str, np.ndarray] = {k: np.full(n_subj, np.nan, dtype=np.float64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
     outer_preds: Dict[str, np.ndarray] = {k: np.full(n_subj, -1, dtype=np.int64) for k in all_cand_ids + ["motion", "age_sex", "motion_age_sex"]}
     failed_candidates: Dict[str, str] = {}
     conv_warnings_log: Dict[str, Dict[str, int]] = {}
 
-    nested_overall_prob = np.full(n_subj, np.nan, dtype=np.float64)
-    nested_overall_pred = np.full(n_subj, -1, dtype=np.int64)
-    nested_conn_prob = np.full(n_subj, np.nan, dtype=np.float64)
-    nested_conn_pred = np.full(n_subj, -1, dtype=np.int64)
+    nested_q1_prob = np.full(n_subj, np.nan, dtype=np.float64)
+    nested_q1_pred = np.full(n_subj, -1, dtype=np.int64)
+    nested_q2_prob = np.full(n_subj, np.nan, dtype=np.float64)
+    nested_q2_pred = np.full(n_subj, -1, dtype=np.int64)
 
-    outer_fold_selections: List[Dict[str, Any]] = []
+    q1_fold_selections: List[Dict[str, Any]] = []
+    q2_fold_selections: List[Dict[str, Any]] = []
 
     for f_idx, outer_site in enumerate(unique_sites, 1):
         if progress_fn is not None:
@@ -1464,38 +1508,50 @@ def run_nested_cohort_evaluation(
             except Exception as exc:
                 failed_candidates[ens_id] = str(exc)
 
-        # 4. Select NESTED_OVERALL and NESTED_CONN_ONLY winners strictly via inner OOF metrics
-        valid_overall = [cid for cid in all_cand_ids if cid in inner_auc_map]
-        best_overall_id = max(
-            valid_overall,
-            key=lambda cid: (inner_auc_map[cid], inner_bacc_map[cid], -all_cand_ids.index(cid)),
+        # 4. Separate nested selection inside each pre-registered pool (Q1 connectivity-only vs Q2 covariate-including)
+        valid_q1 = [cid for cid in q1_pool_ids if cid in inner_auc_map]
+        if not valid_q1:
+            raise RuntimeError(f"All Q1 connectivity-only candidates failed in outer fold {outer_site}")
+        best_q1_id = max(
+            valid_q1,
+            key=lambda cid: (inner_auc_map[cid], inner_bacc_map[cid], -q1_pool_ids.index(cid)),
         )
-        nested_overall_prob[outer_idx] = outer_probs[best_overall_id][outer_idx]
-        nested_overall_pred[outer_idx] = outer_preds[best_overall_id][outer_idx]
+        nested_q1_prob[outer_idx] = outer_probs[best_q1_id][outer_idx]
+        nested_q1_pred[outer_idx] = outer_preds[best_q1_id][outer_idx]
 
-        valid_conn = [cid for cid in conn_only_ids if cid in inner_auc_map]
-        best_conn_id = max(
-            valid_conn,
-            key=lambda cid: (inner_auc_map[cid], inner_bacc_map[cid], -all_cand_ids.index(cid)),
+        valid_q2 = [cid for cid in q2_pool_ids if cid in inner_auc_map]
+        if not valid_q2:
+            raise RuntimeError(f"All Q2 covariate-including candidates failed in outer fold {outer_site}")
+        best_q2_id = max(
+            valid_q2,
+            key=lambda cid: (inner_auc_map[cid], inner_bacc_map[cid], -q2_pool_ids.index(cid)),
         )
-        nested_conn_prob[outer_idx] = outer_probs[best_conn_id][outer_idx]
-        nested_conn_pred[outer_idx] = outer_preds[best_conn_id][outer_idx]
+        nested_q2_prob[outer_idx] = outer_probs[best_q2_id][outer_idx]
+        nested_q2_pred[outer_idx] = outer_preds[best_q2_id][outer_idx]
 
-        outer_fold_selections.append(
+        q1_fold_selections.append(
             {
                 "outer_site": outer_site,
                 "n_outer": int(len(outer_idx)),
-                "selected_overall_id": best_overall_id,
-                "selected_overall_threshold": outer_tau_map[best_overall_id],
-                "selected_overall_inner_auc": inner_auc_map[best_overall_id],
-                "selected_conn_id": best_conn_id,
-                "selected_conn_threshold": outer_tau_map[best_conn_id],
-                "selected_conn_inner_auc": inner_auc_map[best_conn_id],
+                "selected_id": best_q1_id,
+                "selected_threshold": outer_tau_map[best_q1_id],
+                "selected_inner_auc": inner_auc_map[best_q1_id],
+            }
+        )
+        q2_fold_selections.append(
+            {
+                "outer_site": outer_site,
+                "n_outer": int(len(outer_idx)),
+                "selected_id": best_q2_id,
+                "selected_threshold": outer_tau_map[best_q2_id],
+                "selected_inner_auc": inner_auc_map[best_q2_id],
             }
         )
         if fold_trace is not None:
-            fold_trace["selected_overall_id"] = best_overall_id
-            fold_trace["selected_overall_threshold"] = outer_tau_map[best_overall_id]
+            fold_trace["selected_q1_id"] = best_q1_id
+            fold_trace["selected_q1_threshold"] = outer_tau_map[best_q1_id]
+            fold_trace["selected_q2_id"] = best_q2_id
+            fold_trace["selected_q2_threshold"] = outer_tau_map[best_q2_id]
 
     nested_loio_sec = round(time.perf_counter() - t0 - tangent_sec, 3)
 
@@ -1503,28 +1559,28 @@ def run_nested_cohort_evaluation(
     del tangent_whitenings, covs
     gc.collect()
 
-    # 5. Compute pooled and per-institution bootstrap metrics + paired diffs vs motion_age_sex
+    # 5. Compute pooled and per-institution bootstrap metrics (97.5% CIs) vs motion_age_sex alone
     t_boot0 = time.perf_counter()
-    cov_prob = outer_probs["motion_age_sex"]
-    cov_pred = outer_preds["motion_age_sex"]
+    cov_prob = outer_probs[IMPROVEMENT_COMPARATOR_BASELINE]
+    cov_pred = outer_preds[IMPROVEMENT_COMPARATOR_BASELINE]
 
     def _summarize_model(m_prob: np.ndarray, m_pred: np.ndarray) -> Dict[str, Any]:
-        pooled = _bootstrap_metric_ci(y, m_prob, m_pred, n_boot=n_boot, seed=seed)
+        pooled = _bootstrap_metric_ci(y, m_prob, m_pred, n_boot=n_boot, seed=seed, ci_level=ci_level)
         paired_cov = _paired_bootstrap_vs_cov(
-            y, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
+            y, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed, ci_level=ci_level
         )
         within_site_boot = _within_institution_mean_auc_bootstrap(
-            y, inst, unique_sites, m_prob, cov_prob, n_boot=n_boot, seed=seed
+            y, inst, unique_sites, m_prob, cov_prob, n_boot=n_boot, seed=seed, ci_level=ci_level
         )
         inst_boot = _institution_bootstrap_ci(
-            y, inst, unique_sites, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
+            y, inst, unique_sites, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed, ci_level=ci_level
         )
         per_site: Dict[str, Any] = {}
         for site in unique_sites:
             m = inst == site
-            site_m = _bootstrap_metric_ci(y[m], m_prob[m], m_pred[m], n_boot=n_boot, seed=seed)
+            site_m = _bootstrap_metric_ci(y[m], m_prob[m], m_pred[m], n_boot=n_boot, seed=seed, ci_level=ci_level)
             site_p = _paired_bootstrap_vs_cov(
-                y[m], m_prob[m], m_pred[m], cov_prob[m], cov_pred[m], n_boot=n_boot, seed=seed
+                y[m], m_prob[m], m_pred[m], cov_prob[m], cov_pred[m], n_boot=n_boot, seed=seed, ci_level=ci_level
             )
             per_site[site] = {"n_subjects": int(np.sum(m)), **site_m, "vs_motion_age_sex": site_p}
         return {
@@ -1542,15 +1598,18 @@ def run_nested_cohort_evaluation(
         }
         for bname in ("motion", "age_sex", "motion_age_sex")
     }
-    nested_overall_summary = _summarize_model(nested_overall_prob, nested_overall_pred)
-    nested_conn_summary = _summarize_model(nested_conn_prob, nested_conn_pred)
+    nested_q1_summary = _summarize_model(nested_q1_prob, nested_q1_pred)
+    nested_q2_summary = _summarize_model(nested_q2_prob, nested_q2_pred)
 
     candidate_summaries: Dict[str, Any] = {}
     for cid in all_cand_ids:
         if cid in failed_candidates and not np.all(np.isfinite(outer_probs[cid])):
             candidate_summaries[cid] = {"status": "failed", "error": failed_candidates[cid]}
         else:
-            meta_info: Dict[str, Any] = {"status": "ok"}
+            meta_info: Dict[str, Any] = {
+                "status": "ok",
+                "pool": "Q1" if cid in Q1_CONN_ONLY_IDS else "Q2",
+            }
             for bid, rep, lrn, bal in BASE_CONFIGS:
                 if bid == cid:
                     meta_info.update({"representation": rep, "learner": lrn, "balancing": bal})
@@ -1559,13 +1618,30 @@ def run_nested_cohort_evaluation(
                     meta_info.update({"ensemble_kind": ekind, "uses_covariates": uses_cov})
             candidate_summaries[cid] = {**meta_info, **_summarize_model(outer_probs[cid], outer_preds[cid])}
 
-    # Pre-declared "improvement" criterion (a) & (b) & (c) on nested_overall
-    maj_acc = float(nested_overall_summary["pooled"]["majority_class_acc"])
-    improvement_check = evaluate_improvement_criterion(
-        pooled=nested_overall_summary["pooled"],
-        vs_motion_age_sex=nested_overall_summary["vs_motion_age_sex"],
-        within_site_bootstrap=nested_overall_summary["within_site_bootstrap"],
-    )
+    # Independent pre-declared 3-part improvement checks for Q1 (32) and Q2 (6) using 97.5% CIs vs motion_age_sex
+    maj_acc = float(nested_q1_summary["pooled"]["majority_class_acc"])
+    q1_check = {
+        "question": "Q1_connectivity_only",
+        "pool_size": len(q1_pool_ids),
+        "comparator": IMPROVEMENT_COMPARATOR_BASELINE,
+        "ci_level": float(ci_level),
+        **evaluate_improvement_criterion(
+            pooled=nested_q1_summary["pooled"],
+            vs_motion_age_sex=nested_q1_summary["vs_motion_age_sex"],
+            within_site_bootstrap=nested_q1_summary["within_site_bootstrap"],
+        ),
+    }
+    q2_check = {
+        "question": "Q2_covariate_including",
+        "pool_size": len(q2_pool_ids),
+        "comparator": IMPROVEMENT_COMPARATOR_BASELINE,
+        "ci_level": float(ci_level),
+        **evaluate_improvement_criterion(
+            pooled=nested_q2_summary["pooled"],
+            vs_motion_age_sex=nested_q2_summary["vs_motion_age_sex"],
+            within_site_bootstrap=nested_q2_summary["within_site_bootstrap"],
+        ),
+    }
 
     conv_by_cfg = {cid: int(sum(fmap.values())) for cid, fmap in sorted(conv_warnings_log.items())}
     return {
@@ -1574,14 +1650,28 @@ def run_nested_cohort_evaluation(
         "n_tdc": int(np.sum(y == 0)),
         "n_adhd": int(np.sum(y == 1)),
         "majority_class_acc": maj_acc,
+        "ci_level": float(ci_level),
+        "comparator_baseline": IMPROVEMENT_COMPARATOR_BASELINE,
+        "q1_pool_ids": list(q1_pool_ids),
+        "q2_pool_ids": list(q2_pool_ids),
         "historical_reference": dict(HISTORICAL_STUDY2B_REFERENCE),
         "baselines": baselines_summary,
-        "nested_overall": {
-            **nested_overall_summary,
-            "outer_fold_selections": outer_fold_selections,
-            "improvement_check": improvement_check,
+        "nested_q1_conn_only": {
+            "pool_size": len(q1_pool_ids),
+            "eligible_ids": list(q1_pool_ids),
+            "comparator": IMPROVEMENT_COMPARATOR_BASELINE,
+            **nested_q1_summary,
+            "outer_fold_selections": q1_fold_selections,
+            "improvement_check": q1_check,
         },
-        "nested_conn_only": nested_conn_summary,
+        "nested_q2_cov_included": {
+            "pool_size": len(q2_pool_ids),
+            "eligible_ids": list(q2_pool_ids),
+            "comparator": IMPROVEMENT_COMPARATOR_BASELINE,
+            **nested_q2_summary,
+            "outer_fold_selections": q2_fold_selections,
+            "improvement_check": q2_check,
+        },
         "candidates": candidate_summaries,
         "failed_configs": sorted(failed_candidates.keys()),
         "convergence_warnings_by_config": conv_by_cfg,

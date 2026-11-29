@@ -75,11 +75,20 @@ class TestRunHybridExploration(unittest.TestCase):
     def test_budget_limits_declared(self) -> None:
         self.assertEqual(len(rhyb.BASE_CONFIGS), 32)
         self.assertEqual(len(rhyb.ENSEMBLE_CONFIGS), 6)
+        self.assertEqual(len(rhyb.Q1_CONN_ONLY_IDS), 32)
+        self.assertEqual(len(rhyb.Q2_COV_INCLUDED_IDS), 6)
+        self.assertEqual(set(rhyb.Q1_CONN_ONLY_IDS) & set(rhyb.Q2_COV_INCLUDED_IDS), set())
+        self.assertEqual(len(set(rhyb.Q1_CONN_ONLY_IDS) | set(rhyb.Q2_COV_INCLUDED_IDS)), 38)
+        self.assertEqual(rhyb.Q2_COV_INCLUDED_IDS, ("HYB_30", "HYB_31", "HYB_32", "ENS_04", "ENS_05", "ENS_06"))
+        self.assertEqual(rhyb.IMPROVEMENT_COMPARATOR_BASELINE, "motion_age_sex")
+        self.assertAlmostEqual(rhyb.PAIRED_CI_LEVEL, 0.975, places=6)
         conn_base = [cid for cid, rep, _, _ in rhyb.BASE_CONFIGS if not rep.endswith("_plus_motion")]
         self.assertEqual(len(conn_base), 29)
         plan_text = Path("docs/exploratory/HYBRID_PLAN.md").read_text(encoding="utf-8")
         self.assertIn("`32` base configurations (`HYB_01`–`HYB_32`)", plan_text)
         self.assertIn("`6` hybrid ensembles (`ENS_01`–`ENS_06`)", plan_text)
+        self.assertIn("Q1_CONN_ONLY", plan_text)
+        self.assertIn("Q2_COV_INCLUDED", plan_text)
         self.assertEqual(rhyb.REQUIRED_FREEZE_TAG, "hybrid-frozen")
 
     def test_planted_signal_gives_nested_outer_auc_clearly_above_half(self) -> None:
@@ -87,35 +96,40 @@ class TestRunHybridExploration(unittest.TestCase):
         res = rhyb.run_nested_cohort_evaluation(
             cohort=cohort, n_boot=30, seed=42, progress_fn=None
         )
-        auc_overall = res["nested_overall"]["pooled"]["roc_auc"]
-        auc_conn = res["nested_conn_only"]["pooled"]["roc_auc"]
-        acc_overall = res["nested_overall"]["pooled"]["accuracy"]
-        maj_acc = res["nested_overall"]["pooled"]["majority_class_acc"]
-        self.assertGreater(auc_overall, 0.72)
-        self.assertGreater(auc_conn, 0.72)
-        self.assertAlmostEqual(maj_acc, res["majority_class_acc"], places=6)
-        self.assertGreater(acc_overall, maj_acc)
-        # Both institution cluster bootstrap and within-institution paired bootstrap must be reported
-        self.assertIn("institution_bootstrap", res["nested_overall"])
-        self.assertIn("within_site_bootstrap", res["nested_overall"])
-        inst_b = res["nested_overall"]["institution_bootstrap"]
-        ws_b = res["nested_overall"]["within_site_bootstrap"]
-        self.assertEqual(inst_b["n_institutions"], 5)
-        self.assertEqual(ws_b["n_institutions"], 5)
-        for key in ("roc_auc_ci", "accuracy_ci", "delta_auc_ci", "acc_minus_majority_ci"):
-            self.assertEqual(len(inst_b[key]), 2)
-        for key in ("mean_site_roc_auc_ci", "delta_mean_site_auc_ci"):
-            self.assertEqual(len(ws_b[key]), 2)
-        imp = res["nested_overall"]["improvement_check"]
-        expected_imp = (
-            imp["criterion_a_pooled_auc_beats_cov_ci_gt_0"]
-            and imp["criterion_b_mean_site_auc_beats_cov_ci_gt_0"]
-            and imp["criterion_b_beats_cov_in_ge_4_of_5_sites"]
-            and imp["criterion_c_acc_beats_majority_ci"]
-            and imp["criterion_c_bacc_beats_half_ci"]
-        )
-        self.assertEqual(imp["is_improvement"], expected_imp)
-        self.assertTrue(imp["is_improvement"])
+        self.assertEqual(res["comparator_baseline"], "motion_age_sex")
+        self.assertAlmostEqual(res["ci_level"], 0.975, places=6)
+        for pool_key in ("nested_q1_conn_only", "nested_q2_cov_included"):
+            auc_pool = res[pool_key]["pooled"]["roc_auc"]
+            acc_pool = res[pool_key]["pooled"]["accuracy"]
+            maj_acc = res[pool_key]["pooled"]["majority_class_acc"]
+            self.assertGreater(auc_pool, 0.72)
+            self.assertAlmostEqual(maj_acc, res["majority_class_acc"], places=6)
+            self.assertGreater(acc_pool, maj_acc)
+            # Both institution cluster bootstrap and within-institution paired bootstrap must be reported
+            self.assertIn("institution_bootstrap", res[pool_key])
+            self.assertIn("within_site_bootstrap", res[pool_key])
+            inst_b = res[pool_key]["institution_bootstrap"]
+            ws_b = res[pool_key]["within_site_bootstrap"]
+            self.assertEqual(inst_b["n_institutions"], 5)
+            self.assertEqual(ws_b["n_institutions"], 5)
+            for key in ("roc_auc_ci", "accuracy_ci", "delta_auc_ci", "acc_minus_majority_ci"):
+                self.assertEqual(len(inst_b[key]), 2)
+            for key in ("mean_site_roc_auc_ci", "delta_mean_site_auc_ci"):
+                self.assertEqual(len(ws_b[key]), 2)
+            imp = res[pool_key]["improvement_check"]
+            expected_imp = (
+                imp["criterion_a_pooled_auc_beats_cov_ci_gt_0"]
+                and imp["criterion_b_mean_site_auc_beats_cov_ci_gt_0"]
+                and imp["criterion_b_beats_cov_in_ge_4_of_5_sites"]
+                and imp["criterion_c_acc_beats_majority_ci"]
+                and imp["criterion_c_bacc_beats_half_ci"]
+            )
+            self.assertEqual(imp["is_improvement"], expected_imp)
+            self.assertTrue(imp["is_improvement"])
+            # Selection stayed strictly inside the pool
+            for fold_sel in res[pool_key]["outer_fold_selections"]:
+                expected_set = rhyb.Q1_CONN_ONLY_IDS if pool_key == "nested_q1_conn_only" else rhyb.Q2_COV_INCLUDED_IDS
+                self.assertIn(fold_sel["selected_id"], expected_set)
 
     def test_improvement_criterion_and_site_prevalence_offset_verdict(self) -> None:
         sites = ["KKI", "NYU", "NeuroIMAGE", "OHSU", "Peking"]
@@ -224,8 +238,8 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertFalse(verdict_fail_c["is_improvement"])
 
     def test_pure_null_nested_selection_removes_optimism_multiple_seeds(self) -> None:
-        overall_aucs = []
-        conn_aucs = []
+        q1_aucs = []
+        q2_aucs = []
         non_nested_best_aucs = []
         for s in range(2001, 2011):
             cohort = _make_synthetic_cohort(
@@ -234,30 +248,30 @@ class TestRunHybridExploration(unittest.TestCase):
             res = rhyb.run_nested_cohort_evaluation(
                 cohort=cohort, n_boot=10, seed=42, progress_fn=None
             )
-            auc_ov = float(res["nested_overall"]["pooled"]["roc_auc"])
-            auc_co = float(res["nested_conn_only"]["pooled"]["roc_auc"])
+            auc_q1 = float(res["nested_q1_conn_only"]["pooled"]["roc_auc"])
+            auc_q2 = float(res["nested_q2_cov_included"]["pooled"]["roc_auc"])
             best_non_nested = max(
                 float(cinfo["pooled"]["roc_auc"])
                 for cinfo in res["candidates"].values()
                 if cinfo.get("status") == "ok"
             )
-            self.assertLessEqual(auc_ov, 0.58, f"Seed {s} nested overall AUC {auc_ov:.4f} > 0.58")
-            self.assertLessEqual(auc_co, 0.58, f"Seed {s} nested conn-only AUC {auc_co:.4f} > 0.58")
-            overall_aucs.append(auc_ov)
-            conn_aucs.append(auc_co)
+            self.assertLessEqual(auc_q1, 0.58, f"Seed {s} Q1 nested AUC {auc_q1:.4f} > 0.58")
+            self.assertLessEqual(auc_q2, 0.58, f"Seed {s} Q2 nested AUC {auc_q2:.4f} > 0.58")
+            q1_aucs.append(auc_q1)
+            q2_aucs.append(auc_q2)
             non_nested_best_aucs.append(best_non_nested)
 
-        nested_mean = float(np.mean(overall_aucs))
-        conn_mean = float(np.mean(conn_aucs))
+        q1_mean = float(np.mean(q1_aucs))
+        q2_mean = float(np.mean(q2_aucs))
         non_nested_mean = float(np.mean(non_nested_best_aucs))
-        bias_gap = non_nested_mean - nested_mean
+        bias_gap = non_nested_mean - q1_mean
         print(
-            f"[10-seed pure null] nested_overall_mean={nested_mean:.4f} "
-            f"(max={max(overall_aucs):.4f}), nested_conn_mean={conn_mean:.4f}, "
+            f"[10-seed pure null] nested_q1_mean={q1_mean:.4f} "
+            f"(max={max(q1_aucs):.4f}), nested_q2_mean={q2_mean:.4f}, "
             f"non_nested_best_mean={non_nested_mean:.4f}, selection_bias_gap={bias_gap:+.4f}"
         )
-        self.assertLessEqual(nested_mean, 0.53)
-        self.assertLessEqual(conn_mean, 0.53)
+        self.assertLessEqual(q1_mean, 0.53)
+        self.assertLessEqual(q2_mean, 0.53)
         self.assertGreaterEqual(bias_gap, 0.03)
 
     def test_corrupting_heldout_institution_changes_nothing_fitted(self) -> None:
@@ -300,11 +314,9 @@ class TestRunHybridExploration(unittest.TestCase):
         fa_clean = trace_clean["Site_A"]
         fa_corr = trace_corr["Site_A"]
 
-        # Winner ID and inner-selected threshold must be identical
-        self.assertEqual(fa_clean["selected_overall_id"], fa_corr["selected_overall_id"])
-        self.assertEqual(
-            fa_clean["selected_overall_threshold"], fa_corr["selected_overall_threshold"]
-        )
+        # Winner ID and inner-selected threshold must be identical for both Q1 & Q2
+        for k in ("selected_q1_id", "selected_q1_threshold", "selected_q2_id", "selected_q2_threshold"):
+            self.assertEqual(fa_clean[k], fa_corr[k])
 
         # Check outer_fit tangent reference, training tangent projections, PCA, scalers,
         # selected features, OLS coeffs, and resampled arrays (and verify inner_splits too!)
@@ -447,8 +459,9 @@ class TestRunHybridExploration(unittest.TestCase):
         prefixes = {stg.split(":", 1)[0] for _, stg, _, _ in seen_records}
         self.assertTrue({"scaler", "pca", "feature_selection", "resampler_in", "resampler_out"}.issubset(prefixes))
         self.assertTrue(any("strict_fd_020_" in stg for _, stg, _, _ in seen_records))
-        for s_info in res["nested_overall"]["per_institution"].values():
-            self.assertEqual(s_info["n_subjects"], 30)
+        for pool_key in ("nested_q1_conn_only", "nested_q2_cov_included"):
+            for s_info in res[pool_key]["per_institution"].values():
+                self.assertEqual(s_info["n_subjects"], 30)
 
     def test_threshold_chosen_from_inner_oof_predictions_only(self) -> None:
         # Inner OOF scores well separated around 0.72 -> threshold should shift cleanly away from 0.50
@@ -459,18 +472,18 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertGreaterEqual(tau, 0.61)
         self.assertLessEqual(tau, 0.75)
 
-        # In full nested evaluation, flip ONLY outer test predictions/labels check via pre-declared trace:
-        # changing outer test features does not alter selected_overall_threshold (also checked in leakage test)
+        # In full nested evaluation, changing outer test features does not alter selected threshold
         cohort = _make_synthetic_cohort(seed=31, n_per_site=30, signal_strength=1.0)
         trace = {}
         res = rhyb.run_nested_cohort_evaluation(
             cohort=cohort, n_boot=10, seed=42, progress_fn=None, trace_out=trace
         )
-        for fold_sel in res["nested_overall"]["outer_fold_selections"]:
-            tau_sel = fold_sel["selected_overall_threshold"]
-            self.assertGreaterEqual(tau_sel, 0.05)
-            self.assertLessEqual(tau_sel, 0.95)
-            self.assertIn(tau_sel, set(rhyb.THRESHOLD_GRID.tolist()))
+        for pool_key in ("nested_q1_conn_only", "nested_q2_cov_included"):
+            for fold_sel in res[pool_key]["outer_fold_selections"]:
+                tau_sel = fold_sel["selected_threshold"]
+                self.assertGreaterEqual(tau_sel, 0.05)
+                self.assertLessEqual(tau_sel, 0.95)
+                self.assertIn(tau_sel, set(rhyb.THRESHOLD_GRID.tolist()))
 
     def test_guards_refuse_without_flag_and_hybrid_frozen_tag(self) -> None:
         with self.assertRaises(RuntimeError):
@@ -615,7 +628,8 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertEqual(res["candidates"]["HYB_11"]["status"], "failed")
         self.assertEqual(res["candidates"]["ENS_03"]["status"], "failed")
         self.assertEqual(res["candidates"]["HYB_01"]["status"], "ok")
-        self.assertIn(res["nested_overall"]["outer_fold_selections"][0]["selected_overall_id"], res["candidates"])
+        self.assertIn(res["nested_q1_conn_only"]["outer_fold_selections"][0]["selected_id"], res["candidates"])
+        self.assertIn(res["nested_q2_cov_included"]["outer_fold_selections"][0]["selected_id"], res["candidates"])
 
         # Failing all base configurations raises loudly
         all_base = {cid for cid, _, _, _ in rhyb.BASE_CONFIGS}
@@ -745,6 +759,70 @@ class TestRunHybridExploration(unittest.TestCase):
         X_ho_bad = X_ho * 1000.0 + 1e5
         Z_comb_ho_bad = rhyb.within_institution_zscore(np.vstack([X_tr, X_ho_bad]), inst_comb)
         np.testing.assert_array_equal(Z_comb_ho_bad[: len(X_tr)], X_tr_z)
+
+    def test_two_pre_registered_pools_planted_null_and_covariates_only(self) -> None:
+        # 1) Pure null: both Q1 and Q2 must report "no improvement"
+        cohort_null = _make_synthetic_cohort(
+            seed=801, n_per_site=24, n_rois=10, n_timepoints=25, signal_strength=0.0, name="syn_q12_null"
+        )
+        res_null = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_null, n_boot=30, seed=42, progress_fn=None
+        )
+        self.assertEqual(res_null["comparator_baseline"], "motion_age_sex")
+        self.assertAlmostEqual(res_null["ci_level"], 0.975, places=6)
+        self.assertEqual(res_null["q1_pool_ids"], list(rhyb.Q1_CONN_ONLY_IDS))
+        self.assertEqual(res_null["q2_pool_ids"], list(rhyb.Q2_COV_INCLUDED_IDS))
+        self.assertFalse(res_null["nested_q1_conn_only"]["improvement_check"]["is_improvement"])
+        self.assertFalse(res_null["nested_q2_cov_included"]["improvement_check"]["is_improvement"])
+
+        # 2) Covariates-only signal (connectivity = pure noise; strong signal in motion + age):
+        #    motion_age_sex baseline is strong (> 0.72), and NEITHER Q1 nor Q2 improves over motion_age_sex!
+        mot_only = cohort_null.motion_covariates.copy()
+        as_only = cohort_null.age_sex_covariates.copy()
+        mot_only[cohort_null.labels == 1, 0] += 0.14
+        as_only[cohort_null.labels == 1, 0] += 3.0
+        cohort_cov_only = CohortData(
+            name="syn_q12_cov_only",
+            subject_ids=cohort_null.subject_ids,
+            institutions=cohort_null.institutions,
+            timeseries_list=cohort_null.timeseries_list,
+            pearson_z_edges=cohort_null.pearson_z_edges,
+            motion_covariates=mot_only,
+            age_sex_covariates=as_only,
+            labels=cohort_null.labels,
+        )
+        res_cov = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_cov_only, n_boot=40, seed=42, progress_fn=None
+        )
+        self.assertGreater(res_cov["baselines"]["motion_age_sex"]["pooled"]["roc_auc"], 0.72)
+        self.assertFalse(res_cov["nested_q1_conn_only"]["improvement_check"]["is_improvement"])
+        self.assertFalse(res_cov["nested_q2_cov_included"]["improvement_check"]["is_improvement"])
+
+        # 3) Planted signal beyond covariates: moderate covariate signal (~0.65-0.75) + strong connectivity signal ->
+        #    Q2 detects incremental signal beyond motion_age_sex at 97.5% CI
+        cohort_sig = _make_synthetic_cohort(
+            seed=802, n_per_site=28, n_rois=12, n_timepoints=35, signal_strength=1.5, name="syn_q12_beyond_cov"
+        )
+        mot_mod = cohort_sig.motion_covariates.copy()
+        mot_mod[cohort_sig.labels == 1, 0] += 0.03
+        cohort_beyond = CohortData(
+            name="syn_q12_beyond_cov",
+            subject_ids=cohort_sig.subject_ids,
+            institutions=cohort_sig.institutions,
+            timeseries_list=cohort_sig.timeseries_list,
+            pearson_z_edges=cohort_sig.pearson_z_edges,
+            motion_covariates=mot_mod,
+            age_sex_covariates=cohort_sig.age_sex_covariates,
+            labels=cohort_sig.labels,
+        )
+        res_beyond = rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_beyond, n_boot=40, seed=42, progress_fn=None
+        )
+        cov_auc = res_beyond["baselines"]["motion_age_sex"]["pooled"]["roc_auc"]
+        q2_res = res_beyond["nested_q2_cov_included"]
+        self.assertGreater(cov_auc, 0.58)
+        self.assertGreater(q2_res["pooled"]["roc_auc"], cov_auc + 0.10)
+        self.assertTrue(q2_res["improvement_check"]["is_improvement"])
 
 
 if __name__ == "__main__":

@@ -7,11 +7,12 @@
 
 ---
 
-## 1. Research Question
+## 1. Research Questions (Two Pre-Registered Pools, `97.5%` CIs)
 
-Can multi-model / hybrid connectivity pipelines combined with class-balancing techniques improve **held-out-institution accuracy, balanced accuracy, pooled ROC-AUC, and mean per-site ROC-AUC** on the primary clean 5-site cohort (**$N = 564$**; **$N = 620$** as sensitivity), beyond:
-1. The **`motion + age + sex` covariate baseline** — with **the primary improvement bar being the recomputed per-site mean ROC-AUC (and $\ge 4/5$ sites) alongside pooled ROC-AUC of `motion + age + sex`** (historical Study 2b $N = 564$ reference in `RESULTS_SUMMARY.md`: pooled `0.6487`, unweighted mean per-site **`0.6467`** across KKI `0.5149`, NYU `0.6369`, NeuroIMAGE `0.7117`, OHSU `0.6824`, Peking `0.6874`; note `RESULTS_SUMMARY.md` records pooled `motion` `0.6110` and `age_sex` `0.5697` without per-institution tables for those two sub-baselines), and
-2. The **majority-class dummy baseline accuracy** (**`56.9%`** [`321 / 564`] on $N = 564$; **`54.8%`** [`340 / 620`] on $N = 620$)?
+On the primary clean 5-site cohort (**$N = 564$**; **$N = 620$** as sensitivity), we pre-register **two separate nested questions**, each evaluated against the **`motion_age_sex` covariate-only baseline** (`motion + age + sex`) and the **majority-class dummy accuracy** (`56.91%` [`321 / 564`] on $N = 564$; `54.84%` [`340 / 620`] on $N = 620$), with **paired `97.5%` confidence intervals** (`[1.25%, 98.75%]`, two-sided $\alpha/2 = 0.025$ across two questions):
+
+1. **Question 1 (`Q1_CONN_ONLY`, pool size = `32`):** Can purely connectivity-based pipelines (`HYB_01`–`HYB_29` [`29` base configs] + `ENS_01`–`ENS_03` [`3` connectivity ensembles] = `32` candidates, excluding `*_plus_motion` and covariate ensembles) improve held-out-institution accuracy, balanced accuracy, pooled ROC-AUC, and mean per-site ROC-AUC beyond the **`motion_age_sex` covariate baseline** (historical Study 2b $N = 564$ reference in `RESULTS_SUMMARY.md`: pooled `0.6487`, unweighted mean per-site **`0.6467`** across KKI `0.5149`, NYU `0.6369`, NeuroIMAGE `0.7117`, OHSU `0.6824`, Peking `0.6874`; `RESULTS_SUMMARY.md` records pooled `motion` `0.6110` and `age_sex` `0.5697` without per-institution tables for those two sub-baselines) and majority-class accuracy?
+2. **Question 2 (`Q2_COV_INCLUDED`, pool size = `6`):** Can hybrid neuroimaging + covariate pipelines (**`6` candidates**: `HYB_30`, `HYB_31`, `HYB_32` [`3` `*_plus_motion` base configs] + `ENS_04`, `ENS_05`, `ENS_06` [`3` covariate-including ensembles: late fusion and stacking with covariates]) improve held-out-institution accuracy, balanced accuracy, pooled ROC-AUC, and mean per-site ROC-AUC **beyond the `motion_age_sex` covariate-only baseline ONLY** (never vs. `motion`-only or `age_sex`-only) and majority-class accuracy?
 
 ---
 
@@ -43,16 +44,20 @@ To prevent hyperparameter-selection optimism ("winner's curse") and threshold ov
    - Class balancing / resampling (`SMOTE`, `BorderlineSMOTE`, `ADASYN`, `RandomUnderSampler`) — applied **ONLY after dimension reduction (`30`, `60`, `100`, or `190` dims; never on `17,955` raw edges)**, ONLY on training fold rows, and **never on held-out folds**
    - Stacking logistic meta-learners (`LogisticRegression(C=1.0, class_weight="balanced", random_state=42)`) fitted strictly on inner OOF probabilities (and inner 4-fold cross-fitted OOF meta-probabilities for threshold selection)
    - **Decision threshold $\tau^* \in [0.05, 0.95]$** (`0.01` step): chosen strictly from **inner OOF predictions** maximizing inner OOF balanced accuracy (tie-break: closest to `0.50`). No outer test labels ever influence $\tau^*$.
-4. **Configuration Selection Inside Each Outer Fold:**
-   - The overall outer-nested winner (`NESTED_OVERALL`) selects the candidate from the full **`32` base + `6` hybrid ensemble = `38`-candidate** budget achieving the highest **inner OOF ROC-AUC** (tie-break: inner OOF balanced accuracy, then canonical ID), applies its $S_{\text{train}}$-fitted pipeline and inner-selected $\tau^*_k$ to $S_{\text{outer}}$, and pools the 5 outer fold predictions.
-   - For diagnostic comparison, a connectivity-only outer-nested winner (`NESTED_CONN_ONLY`, selecting across the `29` connectivity-only base configs `HYB_01`–`HYB_29` + `ENS_01..03` = `32` candidates, excluding `*_plus_motion` and covariate ensembles) is also reported alongside all individual configurations evaluated under the exact same outer LOIO protocol.
+4. **Separate Nested Selection Inside Each Pre-Registered Pool:**
+   - Nested inner-LOIO selection runs **independently inside each pool** inside every outer training fold $S_{\text{train}}$ (maximizing **inner OOF ROC-AUC**, tie-break: inner OOF balanced accuracy, then canonical ID), applying that pool's $S_{\text{train}}$-fitted pipeline and inner-selected $\tau^*_k$ to $S_{\text{outer}}$ and pooling the 5 outer fold predictions:
+     - **Q1 Pool (`nested_q1_conn_only`, `32` candidates):** `HYB_01`–`HYB_29` (`29` connectivity-only base configs) + `ENS_01`–`ENS_03` (`3` connectivity-only ensembles).
+     - **Q2 Pool (`nested_q2_cov_included`, `6` candidates):** `HYB_30`, `HYB_31`, `HYB_32` (`3` `*_plus_motion` base configs) + `ENS_04`, `ENS_05`, `ENS_06` (`3` covariate-including ensembles: late fusion + stacking with covariates).
+   - Each pool receives its own separate `"improvement"` verdict against **`motion_age_sex` ONLY** using `97.5%` paired-bootstrap intervals (`[1.25%, 98.75%]`). Individual candidate outer LOIO scores are also reported diagnostically.
 
 ---
 
-## 4. Explicit Fixed Budget (`32` Base Configs + `6` Hybrids; Exceeds Initial `30`-Base Cap by `+2`)
+## 4. Explicit Fixed Budget (`38` Total Across Two Disjoint Pools: `Q1 = 32`, `Q2 = 6`)
 
-> **Budget Justification (`24 -> 32` Base Configurations, `+2` Above the Initial `<= 30` Base Cap, `<= 6` Ensembles Preserved):**  
-> The runner and protocol both fix **`32` base configurations (`HYB_01`–`HYB_32`)** and **`6` hybrid ensembles (`ENS_01`–`ENS_06`)** (**`38` total candidates; zero free grids**). Exceeding the initial `30`-base target by `+2` is pre-declared and strictly confined to three targeted methodological controls on top of the `24` core representation/learner/balancing configs (`HYB_01`–`HYB_24`): (i) `3` label-free within-institution $z$-scoring configs (`HYB_25`–`HYB_27`, replacing ComBat 1-for-1), (ii) `2` stricter low-motion training subsets (`mean FD <= 0.20 mm`: `HYB_28`–`HYB_29`), and (iii) `3` paired `"with motion"` ablation comparators (`HYB_30`–`HYB_32`) matched to `"without motion"` (`HYB_12`, `HYB_01`, `HYB_25`) and OLS-residualized (`HYB_22`). Every candidate uses `random_state = 42`.
+> **Per-Pool Budget & Justification (`Q1 = 32`, `Q2 = 6`, Total = `38`; Zero Free Grids):**  
+> The runner and protocol fix two mutually disjoint pre-registered selection pools totaling **`32` base configurations (`HYB_01`–`HYB_32`)** and **`6` hybrid ensembles (`ENS_01`–`ENS_06`)** (`38` total candidates; every candidate uses `random_state = 42`):
+> - **`Q1_CONN_ONLY_IDS` (`32` candidates):** `29` connectivity-only base configs (`HYB_01`–`HYB_29`, consisting of `24` core representation/learner/balancing configs `HYB_01`–`HYB_24` + `3` within-institution $z$-scoring configs `HYB_25`–`HYB_27` replacing ComBat 1-for-1 + `2` stricter low-motion training subsets `mean FD <= 0.20 mm` `HYB_28`–`HYB_29`) plus `3` connectivity-only ensembles (`ENS_01`–`ENS_03`).
+> - **`Q2_COV_INCLUDED_IDS` (`6` candidates):** `3` paired `"with motion"` ablation base configs (`HYB_30`–`HYB_32`, matched to `HYB_12`/`HYB_22`, `HYB_01`, and `HYB_25`) plus `3` covariate-including ensembles (`ENS_04`–`ENS_06`: late fusion with `motion_age_sex` and stacking including covariates).
 
 ### 4.1 Feature Representations (Including Within-Site Standardization & Motion Variants)
 1. `pearson_k100`: Fisher-$z$ Pearson upper-triangle edges ($17,955$) $\to$ in-fold `SelectKBest(f_classif, k=100)` ($100$ features)
@@ -130,25 +135,25 @@ All meta-learners (`ENS_03`–`ENS_06`) use `LogisticRegression(C=1.0, class_wei
 
 ## 5. Metrics & Pre-Declared "Improvement" Criterion
 
-### Reported Metrics (Pooled & Per-Institution, Dual Bootstrap CIs with $B_{\text{boot}} = 2,000$)
+### Reported Metrics (Pooled & Per-Institution, Dual `97.5%` Bootstrap CIs with $B_{\text{boot}} = 2,000$)
 - **ROC-AUC (Co-Primary: Pooled ROC-AUC and Mean Per-Institution ROC-AUC):**
   - **Pooled Outer ROC-AUC** across all held-out outer predictions (`pooled.roc_auc`).
   - **Mean Per-Institution ROC-AUC (Co-Primary):** Unweighted mean of the `5` within-institution held-out ROC-AUCs (`mean_site(per_institution[site].roc_auc)` and contrast `mean_site(per_institution[site].vs_motion_age_sex.delta_auc)`). Because pooled ROC-AUC across institutions with differing ADHD prevalences can be artificially inflated by between-site score/calibration offsets even when within-site discrimination is at chance (`~0.50`), **mean per-site ROC-AUC is a co-primary metric** alongside pooled ROC-AUC so any claimed improvement must hold within sites rather than merely separating higher- vs. lower-prevalence sites.
 - **Accuracy** (always reported side-by-side with the **majority-class accuracy**: `56.91%` on $N = 564$, `54.84%` on $N = 620$, plus each site's majority-class accuracy)
 - **Balanced Accuracy**, **Sensitivity**, **Specificity**
 - **Baselines:** `motion`, `age_sex`, `motion_age_sex` (recomputed inside every outer fold of this experiment)
-- **Dual Bootstrap Uncertainty Quantification:**
+- **Dual Bootstrap Uncertainty Quantification (`97.5%` CIs, `[1.25%, 98.75%]`):**
   1. **Subject-Level Paired Stratified Bootstrap ($B_{\text{boot}} = 2,000$):** Resamples subjects within class across pooled predictions.
   2. **Institution-Level Cluster Bootstrap ($B_{\text{boot}} = 2,000$):** Resamples the **`5` institutions with replacement** as a sensitivity check. Because $G = 5$ institutions provides far fewer independent cluster degrees of freedom than $N = 564$ subjects, **the institution-level CI is explicitly the more conservative interval**.
-- **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline:** $\Delta\text{AUC}$ (pooled and per-institution), $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ plus $\text{Accuracy} - \text{Majority Accuracy}$ under **both** subject-level and institution-level bootstraps.
+- **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline (`97.5%` CIs):** $\Delta\text{AUC}$ (pooled and per-institution), $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ plus $\text{Accuracy} - \text{Majority Accuracy}$ under **both** subject-level and institution-level bootstraps. For **both Q1 and Q2**, the comparator baseline is **`motion_age_sex` ONLY**.
 
-### Pre-Declared Criterion for "Improvement" (Primary $N = 564$ Outer `NESTED_OVERALL`)
-Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if **all three** criteria **(a)**, **(b)**, and **(c)** hold simultaneously:
-- **(a) Pooled Outer ROC-AUC vs. Covariate Baseline:** Pooled outer ROC-AUC beats the recomputed `motion + age + sex` baseline with 95% paired stratified bootstrap CI **lower bound strictly $> 0$**.
-- **(b) Co-Primary Within-Site Mean ROC-AUC & Cross-Site Consistency:** Unweighted **mean per-institution ROC-AUC** beats the `motion + age + sex` baseline's mean per-institution ROC-AUC with a **within-institution stratified paired-bootstrap** (resampling subjects within each institution, recomputing per-site AUCs and averaging them across all 5 institutions) 95% CI **lower bound strictly $> 0$**, **AND** the model beats the `motion + age + sex` baseline in **at least 4 of the 5 institutions** ($\text{AUC}_{\text{site}} > \text{AUC}_{\text{cov,site}}$ in $\ge 4/5$ sites).
-- **(c) Classification Utility Beyond Majority Class & Chance Balanced Accuracy:** Pooled outer **Accuracy** exceeds the majority-class accuracy with 95% bootstrap CI **lower bound strictly $> \text{majority\_acc}$**, **AND** pooled outer **Balanced Accuracy** exceeds `0.50` with 95% bootstrap CI **lower bound strictly $> 0.50$**.
+### Pre-Declared Criterion for "Improvement" (Separate Verdict for Q1 and Q2 on Primary $N = 564$ Outer LOIO)
+Evaluated **separately** for `nested_q1_conn_only` (`Q1`) and `nested_q2_cov_included` (`Q2`) against **`motion_age_sex` ONLY**. Each question is declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if **all three** criteria **(a)**, **(b)**, and **(c)** hold simultaneously using **`97.5%` bootstrap intervals (`[1.25%, 98.75%]`)**:
+- **(a) Pooled Outer ROC-AUC vs. `motion_age_sex`:** Pooled outer ROC-AUC beats the recomputed `motion_age_sex` baseline with `97.5%` paired stratified bootstrap CI **lower bound strictly $> 0$**.
+- **(b) Co-Primary Within-Site Mean ROC-AUC & Cross-Site Consistency:** Unweighted **mean per-institution ROC-AUC** beats the `motion_age_sex` baseline's mean per-institution ROC-AUC with a **within-institution stratified paired-bootstrap** (resampling subjects within each institution, recomputing per-site AUCs and averaging them across all 5 institutions) `97.5%` CI **lower bound strictly $> 0$**, **AND** the model beats the `motion_age_sex` baseline in **at least 4 of the 5 institutions** ($\text{AUC}_{\text{site}} > \text{AUC}_{\text{cov,site}}$ in $\ge 4/5$ sites).
+- **(c) Classification Utility Beyond Majority Class & Chance Balanced Accuracy:** Pooled outer **Accuracy** exceeds the majority-class accuracy with `97.5%` bootstrap CI **lower bound strictly $> \text{majority\_acc}$**, **AND** pooled outer **Balanced Accuracy** exceeds `0.50` with `97.5%` bootstrap CI **lower bound strictly $> 0.50$**.
 
-Otherwise, the mandatory outcome is: **`"no improvement over covariates in this design"`**. (Institution-level $G = 5$ cluster-bootstrap CIs are also reported alongside as a conservative cluster-level sensitivity summary.)
+Otherwise, that question's mandatory outcome is: **`"no improvement over covariates in this design"`**. (Institution-level $G = 5$ cluster-bootstrap CIs are also reported alongside as a conservative cluster-level sensitivity summary.)
 
 ---
 
