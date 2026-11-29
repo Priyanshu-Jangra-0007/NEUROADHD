@@ -9,8 +9,8 @@
 
 ## 1. Research Question
 
-Can multi-model / hybrid connectivity pipelines combined with class-balancing techniques improve **held-out-institution accuracy, balanced accuracy, and ROC-AUC** on the primary clean 5-site cohort (**$N = 564$**; **$N = 620$** as sensitivity), beyond:
-1. The **`motion + age + sex` covariate baseline** (Study 2b pooled LOIO ROC-AUC **`0.6487`** / **`~0.649`** on $N = 564$), and
+Can multi-model / hybrid connectivity pipelines combined with class-balancing techniques improve **held-out-institution accuracy, balanced accuracy, pooled ROC-AUC, and mean per-site ROC-AUC** on the primary clean 5-site cohort (**$N = 564$**; **$N = 620$** as sensitivity), beyond:
+1. The **`motion + age + sex` covariate baseline** — with **the primary improvement bar being the recomputed per-site mean ROC-AUC (and $\ge 4/5$ sites) alongside pooled ROC-AUC of `motion + age + sex`** (historical Study 2b $N = 564$ reference in `RESULTS_SUMMARY.md`: pooled `0.6487`, unweighted mean per-site **`0.6467`** across KKI `0.5149`, NYU `0.6369`, NeuroIMAGE `0.7117`, OHSU `0.6824`, Peking `0.6874`; note `RESULTS_SUMMARY.md` records pooled `motion` `0.6110` and `age_sex` `0.5697` without per-institution tables for those two sub-baselines), and
 2. The **majority-class dummy baseline accuracy** (**`56.9%`** [`321 / 564`] on $N = 564$; **`54.8%`** [`340 / 620`] on $N = 620$)?
 
 ---
@@ -24,7 +24,7 @@ Reuses the exact label-free Athena CC200 cache (`NeuroADHD/data/athena/features/
   - Majority-class dummy baseline (`56.91%` / `54.84%`, AUC `0.5000`)
   - Motion-only Logistic Regression (`[mean_fd_mm, max_disp_mm]`)
   - Age/Sex Logistic Regression (`[age, sex]`, in-fold median-imputed + scaled)
-  - Primary covariate baseline: Motion + Age + Sex Logistic Regression (`[mean_fd_mm, max_disp_mm, age, sex]`)
+  - Primary covariate baseline & improvement bar: Motion + Age + Sex Logistic Regression (`[mean_fd_mm, max_disp_mm, age, sex]`), recomputed inside each outer LOIO fold (`N = 564` pooled & per-site mean AUC; historical Study 2b reference: pooled `0.6487`, mean per-site `0.6467`)
 
 ---
 
