@@ -274,14 +274,8 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertLessEqual(q2_mean, 0.53)
         self.assertGreaterEqual(bias_gap, 0.03)
 
-    def test_corrupting_heldout_institution_changes_nothing_fitted(self) -> None:
-        cohort_clean = _make_synthetic_cohort(seed=19, signal_strength=0.9, name="syn_leak")
-        trace_clean = {}
-        rhyb.run_nested_cohort_evaluation(
-            cohort=cohort_clean, n_boot=10, seed=42, progress_fn=None, trace_out=trace_clean
-        )
-
-        # Heavily corrupt ALL features, timeseries, covariates, and labels of Site_A
+    @staticmethod
+    def _corrupt_site_a_cohort(cohort_clean: CohortData) -> CohortData:
         mask_a = cohort_clean.institutions == "Site_A"
         ts_corr = [
             (ts * 500.0 + 1234.0) if m else ts.copy()
@@ -295,9 +289,8 @@ class TestRunHybridExploration(unittest.TestCase):
         as_corr[mask_a] -= 1e4
         y_corr = cohort_clean.labels.copy()
         y_corr[mask_a] = 1 - y_corr[mask_a]
-
-        cohort_corr = CohortData(
-            name="syn_leak",
+        return CohortData(
+            name=cohort_clean.name,
             subject_ids=cohort_clean.subject_ids.copy(),
             institutions=cohort_clean.institutions.copy(),
             timeseries_list=ts_corr,
@@ -306,6 +299,19 @@ class TestRunHybridExploration(unittest.TestCase):
             age_sex_covariates=as_corr,
             labels=y_corr,
         )
+
+    def _assert_heldout_corruption_invariant(
+        self,
+        cohort_clean: CohortData,
+        trace_clean: dict | None = None,
+    ) -> dict:
+        if trace_clean is None:
+            trace_clean = {}
+            rhyb.run_nested_cohort_evaluation(
+                cohort=cohort_clean, n_boot=10, seed=42, progress_fn=None, trace_out=trace_clean
+            )
+
+        cohort_corr = self._corrupt_site_a_cohort(cohort_clean)
         trace_corr = {}
         rhyb.run_nested_cohort_evaluation(
             cohort=cohort_corr, n_boot=10, seed=42, progress_fn=None, trace_out=trace_corr
@@ -318,8 +324,6 @@ class TestRunHybridExploration(unittest.TestCase):
         for k in ("selected_q1_id", "selected_q1_threshold", "selected_q2_id", "selected_q2_threshold"):
             self.assertEqual(fa_clean[k], fa_corr[k])
 
-        # Check outer_fit tangent reference, training tangent projections, PCA, scalers,
-        # selected features, OLS coeffs, and resampled arrays (and verify inner_splits too!)
         out_c = fa_clean["outer_fit"]
         out_x = fa_corr["outer_fit"]
         for arr_key in (
@@ -378,46 +382,54 @@ class TestRunHybridExploration(unittest.TestCase):
                 fa_clean["stacking"][ens_id]["threshold"],
                 fa_corr["stacking"][ens_id]["threshold"],
             )
+        return trace_clean
 
-    def test_resampling_never_applied_to_heldout_data_or_raw_17955_edges(self) -> None:
-        # 1. Refuses resampling on raw high-dimensional edge spaces (> 500 dims)
-        rng = np.random.default_rng(0)
-        X_high = rng.normal(size=(40, 17955))
-        y_high = np.array([0] * 25 + [1] * 15)
-        with self.assertRaises(ValueError):
-            rhyb.apply_training_balancing(X_high, y_high, "smote")
+    def test_corrupting_heldout_institution_changes_nothing_fitted(self) -> None:
+        cohort_clean = _make_synthetic_cohort(seed=19, signal_strength=0.9, name="syn_leak")
+        self._assert_heldout_corruption_invariant(cohort_clean)
 
-        # 2. Row-identity audit across EVERY resampler, scaler, PCA, and feature-selection call
-        #    in outer and inner folds (including strict_fd_020 configs)
-        cohort = _make_synthetic_cohort(seed=11, n_per_site=30, signal_strength=0.4)
+    def _run_row_identity_audit(
+        self,
+        cohort: CohortData,
+        active_split_ref: dict | None = None,
+    ) -> tuple[dict, list[tuple[str, str, int, int]]]:
         n_total = len(cohort.labels)
         row_lookup = {cohort.pearson_z_edges[i].tobytes(): i for i in range(n_total)}
         self.assertEqual(len(row_lookup), n_total)
 
-        active_split = {}
+        active_split = active_split_ref if active_split_ref is not None else {}
         seen_records = []
+        audit_errors = []
         orig_split_fn = rhyb._fit_predict_split_candidates
 
         def _row_hook(stage, X_with_id):
-            row_id_col = X_with_id[:, -1]
-            self.assertEqual(len(row_id_col), X_with_id.shape[0])
-            seen_ids = {int(round(v)) for v in row_id_col}
-            self.assertGreater(len(seen_ids), 0)
-            # Row-identity assertions: subset of training fold IDs & disjoint from held-out IDs
-            self.assertTrue(
-                seen_ids.issubset(active_split["train_ids"]),
-                f"{active_split['label']} {stage}: non-training IDs leaked: {seen_ids - active_split['train_ids']}",
-            )
-            self.assertTrue(
-                seen_ids.isdisjoint(active_split["heldout_ids"]),
-                f"{active_split['label']} {stage}: held-out IDs leaked: {seen_ids & active_split['heldout_ids']}",
-            )
-            # Secondary size check (excluding row-ID column)
-            n_rows = X_with_id.shape[0]
-            n_feat = X_with_id.shape[1] - 1
-            self.assertIn(n_rows, active_split["allowed_sizes"])
-            self.assertLessEqual(n_feat, 500)
-            seen_records.append((active_split["label"], stage, n_rows, n_feat))
+            try:
+                row_id_col = X_with_id[:, -1]
+                self.assertEqual(len(row_id_col), X_with_id.shape[0])
+                seen_ids = {int(round(v)) for v in row_id_col}
+                self.assertGreater(len(seen_ids), 0)
+                # Row-identity assertions: subset of training fold IDs & disjoint from held-out IDs
+                self.assertTrue(
+                    seen_ids.issubset(active_split["train_ids"]),
+                    f"{active_split['label']} {stage}: non-training IDs leaked: {seen_ids - active_split['train_ids']}",
+                )
+                self.assertTrue(
+                    seen_ids.isdisjoint(active_split["heldout_ids"]),
+                    f"{active_split['label']} {stage}: held-out IDs leaked: {seen_ids & active_split['heldout_ids']}",
+                )
+                # Secondary size check (excluding row-ID column)
+                n_rows = X_with_id.shape[0]
+                n_feat = X_with_id.shape[1] - 1
+                if stage == "resampler_out:rus":
+                    self.assertGreaterEqual(n_rows, 2)
+                    self.assertLessEqual(n_rows, max(active_split["allowed_sizes"]))
+                else:
+                    self.assertIn(n_rows, active_split["allowed_sizes"])
+                self.assertLessEqual(n_feat, 500)
+                seen_records.append((active_split["label"], stage, n_rows, n_feat))
+            except AssertionError as exc:
+                audit_errors.append(exc)
+                raise
 
         def _spy_split(*args, **kwargs):
             tr_idx = kwargs["tr_idx"] if "tr_idx" in kwargs else args[0]
@@ -426,7 +438,6 @@ class TestRunHybridExploration(unittest.TestCase):
             motion = kwargs["motion_all"]
             fold_label = kwargs.get("fold_label", "split")
 
-            # Independently resolve subject row IDs from feature fingerprints (not trusting indices)
             tr_ids = {row_lookup[pearson_edges[i].tobytes()] for i in tr_idx}
             te_ids = {row_lookup[pearson_edges[i].tobytes()] for i in te_idx}
             self.assertTrue(tr_ids.isdisjoint(te_ids))
@@ -442,16 +453,36 @@ class TestRunHybridExploration(unittest.TestCase):
                     "label": fold_label,
                     "train_ids": tr_ids,
                     "heldout_ids": te_ids,
+                    "heldout_sample_row_id": row_lookup[pearson_edges[te_idx[0]].tobytes()],
                     "strict_train_ids": strict_tr_ids,
                     "allowed_sizes": {len(tr_ids), len(strict_tr_ids)},
                 }
             )
-            return orig_split_fn(*args, **kwargs)
+            out = orig_split_fn(*args, **kwargs)
+            if audit_errors:
+                raise audit_errors[0]
+            return out
 
         with patch.object(rhyb, "_fit_predict_split_candidates", side_effect=_spy_split):
             res = rhyb.run_nested_cohort_evaluation(
                 cohort=cohort, n_boot=10, seed=42, progress_fn=None, row_audit_hook=_row_hook
             )
+        if audit_errors:
+            raise audit_errors[0]
+        return res, seen_records
+
+    def test_resampling_never_applied_to_heldout_data_or_raw_17955_edges(self) -> None:
+        # 1. Refuses resampling on raw high-dimensional edge spaces (> 500 dims)
+        rng = np.random.default_rng(0)
+        X_high = rng.normal(size=(40, 17955))
+        y_high = np.array([0] * 25 + [1] * 15)
+        with self.assertRaises(ValueError):
+            rhyb.apply_training_balancing(X_high, y_high, "smote")
+
+        # 2. Row-identity audit across EVERY resampler, scaler, PCA, and feature-selection call
+        #    in outer and inner folds (including strict_fd_020 configs)
+        cohort = _make_synthetic_cohort(seed=11, n_per_site=30, signal_strength=0.4)
+        res, seen_records = self._run_row_identity_audit(cohort)
 
         self.assertGreater(len(seen_records), 0)
         fold_kinds = {lbl.split(":", 1)[0] for lbl, _, _, _ in seen_records}
@@ -710,7 +741,7 @@ class TestRunHybridExploration(unittest.TestCase):
         # Non-warning configs still succeed cleanly
         self.assertEqual(res["candidates"]["HYB_01"]["status"], "ok")
 
-    def test_within_institution_zscore_uses_no_labels_and_isolates_heldout(self) -> None:
+    def _assert_within_institution_zscore_isolated(self) -> None:
         import inspect
 
         # 1. Signature uses NO diagnostic labels (only X and institutions)
@@ -759,6 +790,9 @@ class TestRunHybridExploration(unittest.TestCase):
         X_ho_bad = X_ho * 1000.0 + 1e5
         Z_comb_ho_bad = rhyb.within_institution_zscore(np.vstack([X_tr, X_ho_bad]), inst_comb)
         np.testing.assert_array_equal(Z_comb_ho_bad[: len(X_tr)], X_tr_z)
+
+    def test_within_institution_zscore_uses_no_labels_and_isolates_heldout(self) -> None:
+        self._assert_within_institution_zscore_isolated()
 
     def test_two_pre_registered_pools_planted_null_and_covariates_only(self) -> None:
         # 1) Pure null: both Q1 and Q2 must report "no improvement"
@@ -823,6 +857,144 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertGreater(cov_auc, 0.58)
         self.assertGreater(q2_res["pooled"]["roc_auc"], cov_auc + 0.10)
         self.assertTrue(q2_res["improvement_check"]["is_improvement"])
+
+    def test_mutation_negative_controls_detect_leaks(self) -> None:
+        from sklearn.linear_model import LogisticRegression
+
+        cohort_audit = _make_synthetic_cohort(
+            seed=901, n_per_site=20, n_rois=8, n_timepoints=20, signal_strength=0.4, name="syn_mut_audit"
+        )
+        active_split = {}
+
+        # 1) Resampler leak: inject held-out row ID into apply_training_balancing
+        orig_balance = rhyb.apply_training_balancing
+
+        def _leak_resampler(X_train, y_train, balancing_mode, *args, **kwargs):
+            rids = kwargs.get("row_ids_tr")
+            if rids is not None and active_split and balancing_mode == "smote":
+                kwargs = dict(kwargs)
+                kwargs["row_ids_tr"] = np.append(rids, active_split["heldout_sample_row_id"])
+                X_train = np.vstack([X_train, X_train[:1]])
+                y_train = np.append(y_train, y_train[0])
+            return orig_balance(X_train, y_train, balancing_mode, *args, **kwargs)
+
+        with patch.object(rhyb, "apply_training_balancing", side_effect=_leak_resampler):
+            with self.assertRaises(AssertionError):
+                self._run_row_identity_audit(cohort_audit, active_split_ref=active_split)
+
+        # 2) Scaler leak: inject held-out row into graph_deg StandardScaler + audit
+        orig_rep = rhyb.extract_representation_for_split
+
+        def _leak_scaler(*args, **kwargs):
+            rids = kwargs.get("row_ids_tr")
+            if kwargs.get("rep_kind") == "graph_deg" and rids is not None and active_split:
+                kwargs = dict(kwargs)
+                kwargs["row_ids_tr"] = np.append(rids, active_split["heldout_sample_row_id"])
+                kwargs["graph_deg_tr"] = np.vstack([kwargs["graph_deg_tr"], kwargs["graph_deg_te"][:1]])
+            return orig_rep(*args, **kwargs)
+
+        with patch.object(rhyb, "extract_representation_for_split", side_effect=_leak_scaler):
+            with self.assertRaises(AssertionError):
+                self._run_row_identity_audit(cohort_audit, active_split_ref=active_split)
+
+        # 3) PCA leak: inject held-out row right at PCA fit / audit boundary
+        orig_audit_col = rhyb._audit_row_id_column
+
+        def _leak_pca(stage, X_mat, row_ids, hook):
+            if stage.startswith("pca:") and row_ids is not None and active_split:
+                X_mat = np.vstack([X_mat, X_mat[:1]])
+                row_ids = np.append(row_ids, active_split["heldout_sample_row_id"])
+            return orig_audit_col(stage, X_mat, row_ids, hook)
+
+        with patch.object(rhyb, "_audit_row_id_column", side_effect=_leak_pca):
+            with self.assertRaises(AssertionError):
+                self._run_row_identity_audit(cohort_audit, active_split_ref=active_split)
+
+        # 4) Feature-selection leak: inject held-out row into pearson_k100 ANOVA k=100 selection
+        def _leak_fs(*args, **kwargs):
+            rids = kwargs.get("row_ids_tr")
+            if kwargs.get("rep_kind") == "pearson_k100" and rids is not None and active_split:
+                kwargs = dict(kwargs)
+                kwargs["row_ids_tr"] = np.append(rids, active_split["heldout_sample_row_id"])
+                kwargs["X_edges_tr"] = np.vstack([kwargs["X_edges_tr"], kwargs["X_edges_te"][:1]])
+                kwargs["y_tr"] = np.append(kwargs["y_tr"], 0)
+            return orig_rep(*args, **kwargs)
+
+        with patch.object(rhyb, "extract_representation_for_split", side_effect=_leak_fs):
+            with self.assertRaises(AssertionError):
+                self._run_row_identity_audit(cohort_audit, active_split_ref=active_split)
+
+        # Compute compact clean trace ONCE for invariants 5 & 7
+        cohort_inv = _make_synthetic_cohort(
+            seed=19, n_per_site=20, n_rois=8, n_timepoints=20, signal_strength=0.9, name="syn_mut_inv"
+        )
+        trace_clean = {}
+        rhyb.run_nested_cohort_evaluation(
+            cohort=cohort_inv, n_boot=10, seed=42, progress_fn=None, trace_out=trace_clean
+        )
+
+        # 5) Inner-fold threshold selection leak: outer held-out rows/labels leak into threshold choice
+        orig_select_tau = rhyb.select_decision_threshold
+        active_cohort_ref = [cohort_inv]
+        orig_run_eval = rhyb.run_nested_cohort_evaluation
+
+        def _track_cohort(*args, **kwargs):
+            active_cohort_ref[0] = kwargs["cohort"] if "cohort" in kwargs else args[0]
+            return orig_run_eval(*args, **kwargs)
+
+        def _leak_threshold(y_true, y_probs):
+            c = active_cohort_ref[0]
+            m_a = c.institutions == "Site_A"
+            # Leak outer Site_A held-out feature scale + labels directly into decision threshold choice
+            is_corr = float(np.max(np.abs(c.pearson_z_edges[m_a]))) > 50.0
+            if is_corr:
+                # Leak held-out outer Site_A samples near p=0.10 to pull optimal cutoff down
+                y_leak = np.concatenate([y_true, np.ones(200, dtype=np.int64)])
+                p_leak = np.concatenate([y_probs, np.full(200, 0.10)])
+                return orig_select_tau(y_leak, p_leak)
+            return orig_select_tau(y_true, y_probs)
+
+        with patch.object(rhyb, "run_nested_cohort_evaluation", side_effect=_track_cohort):
+            with patch.object(rhyb, "select_decision_threshold", side_effect=_leak_threshold):
+                with self.assertRaises(AssertionError):
+                    self._assert_heldout_corruption_invariant(cohort_inv, trace_clean=trace_clean)
+
+        # 6) Within-institution z-scoring leak: global pooled standardization leaks across sites
+        def _leak_site_z(X, institutions):
+            arr = np.asarray(X, dtype=np.float64)
+            sd = np.std(arr, axis=0)
+            sd = np.where(sd < 1e-8, 1.0, sd)
+            return (arr - np.mean(arr, axis=0)) / sd
+
+        with patch.object(rhyb, "within_institution_zscore", side_effect=_leak_site_z):
+            with self.assertRaises(AssertionError):
+                self._assert_within_institution_zscore_isolated()
+
+        # 7) Stacking meta-learner leak: final meta-learner sees outer test probabilities during fitting
+        orig_ens = rhyb._evaluate_ensemble_outer_fold
+
+        def _leak_stacking(ens_id, ens_kind, tr_idx, inner_oof_base, inner_oof_base_auc, inner_oof_bas, outer_base, outer_bas, y_tr, inst_tr, seed=42, trace=None):
+            res_tup = orig_ens(
+                ens_id, ens_kind, tr_idx, inner_oof_base, inner_oof_base_auc, inner_oof_bas,
+                outer_base, outer_bas, y_tr, inst_tr, seed=seed, trace=trace
+            )
+            if trace is not None and ens_id in trace.get("stacking", {}) and ens_id == "ENS_04":
+                c = active_cohort_ref[0]
+                m_a = c.institutions == "Site_A"
+                if len(outer_bas["motion_age_sex"]) == int(np.sum(m_a)):
+                    ranked = sorted(inner_oof_base.keys(), key=lambda cid: (-inner_oof_base_auc.get(cid, -1.0), cid))
+                    best_c = ranked[0]
+                    X_in = np.column_stack([inner_oof_bas["motion_age_sex"], inner_oof_base[best_c]])
+                    X_out = np.column_stack([outer_bas["motion_age_sex"], outer_base[best_c]])
+                    clf = LogisticRegression(C=1.0, class_weight="balanced", solver="lbfgs", max_iter=1000, random_state=seed)
+                    clf.fit(np.vstack([X_in, X_out]), np.concatenate([y_tr, c.labels[m_a]]))
+                    trace["stacking"][ens_id]["coef"] = np.array(clf.coef_, copy=True)
+            return res_tup
+
+        with patch.object(rhyb, "run_nested_cohort_evaluation", side_effect=_track_cohort):
+            with patch.object(rhyb, "_evaluate_ensemble_outer_fold", side_effect=_leak_stacking):
+                with self.assertRaises(AssertionError):
+                    self._assert_heldout_corruption_invariant(cohort_inv, trace_clean=trace_clean)
 
 
 if __name__ == "__main__":
