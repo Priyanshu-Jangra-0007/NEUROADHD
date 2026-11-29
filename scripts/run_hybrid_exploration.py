@@ -938,6 +938,140 @@ def _institution_bootstrap_ci(
     }
 
 
+def _within_institution_mean_auc_bootstrap(
+    y_true: np.ndarray,
+    institutions: np.ndarray,
+    unique_sites: Sequence[str],
+    m_prob: np.ndarray,
+    cov_prob: np.ndarray,
+    n_boot: int,
+    seed: int,
+) -> Dict[str, Any]:
+    """
+    Paired bootstrap resampling subjects stratified WITHIN each institution:
+    each resample recomputes per-site ROC-AUCs and averages across institutions.
+    Immune to cross-site prevalence confounding.
+    """
+    site_list = list(unique_sites)
+    y_t = y_true.astype(np.int64)
+    site_model_aucs: Dict[str, float] = {}
+    site_cov_aucs: Dict[str, float] = {}
+    site_pos_neg: List[Tuple[np.ndarray, np.ndarray]] = []
+    for s in site_list:
+        m = institutions == s
+        site_model_aucs[s] = _fast_binary_roc_auc(y_t[m], m_prob[m])
+        site_cov_aucs[s] = _fast_binary_roc_auc(y_t[m], cov_prob[m])
+        site_pos_neg.append((np.where(m & (y_t == 1))[0], np.where(m & (y_t == 0))[0]))
+
+    mean_m = float(np.mean([site_model_aucs[s] for s in site_list]))
+    mean_c = float(np.mean([site_cov_aucs[s] for s in site_list]))
+    delta_mean = float(mean_m - mean_c)
+    n_sites_beating_cov = int(sum(1 for s in site_list if site_model_aucs[s] > site_cov_aucs[s]))
+
+    if n_boot <= 0 or any(len(p) == 0 or len(n) == 0 for p, n in site_pos_neg):
+        return {
+            "n_institutions": len(site_list),
+            "mean_site_roc_auc": mean_m,
+            "mean_site_roc_auc_ci": [mean_m, mean_m],
+            "cov_mean_site_roc_auc": mean_c,
+            "delta_mean_site_auc": delta_mean,
+            "delta_mean_site_auc_ci": [delta_mean, delta_mean],
+            "n_sites_beating_cov": n_sites_beating_cov,
+            "n_sites_total": len(site_list),
+        }
+
+    rng = np.random.default_rng(seed + 2000)
+    b_mean_m = np.empty(n_boot, dtype=np.float64)
+    b_delta = np.empty(n_boot, dtype=np.float64)
+    n_sites = len(site_list)
+    for b in range(n_boot):
+        s_m_vals = np.empty(n_sites, dtype=np.float64)
+        s_c_vals = np.empty(n_sites, dtype=np.float64)
+        for s_i, (p_idx, n_idx) in enumerate(site_pos_neg):
+            sp = rng.choice(p_idx, size=len(p_idx), replace=True)
+            sn = rng.choice(n_idx, size=len(n_idx), replace=True)
+            idx_s = np.concatenate([sp, sn])
+            s_m_vals[s_i] = _fast_binary_roc_auc(y_t[idx_s], m_prob[idx_s])
+            s_c_vals[s_i] = _fast_binary_roc_auc(y_t[idx_s], cov_prob[idx_s])
+        mm = float(np.mean(s_m_vals))
+        mc = float(np.mean(s_c_vals))
+        b_mean_m[b] = mm
+        b_delta[b] = mm - mc
+
+    return {
+        "n_institutions": n_sites,
+        "mean_site_roc_auc": mean_m,
+        "mean_site_roc_auc_ci": [
+            float(np.percentile(b_mean_m, 2.5)),
+            float(np.percentile(b_mean_m, 97.5)),
+        ],
+        "cov_mean_site_roc_auc": mean_c,
+        "delta_mean_site_auc": delta_mean,
+        "delta_mean_site_auc_ci": [
+            float(np.percentile(b_delta, 2.5)),
+            float(np.percentile(b_delta, 97.5)),
+        ],
+        "n_sites_beating_cov": n_sites_beating_cov,
+        "n_sites_total": n_sites,
+    }
+
+
+def evaluate_improvement_criterion(
+    pooled: Dict[str, Any],
+    vs_motion_age_sex: Dict[str, Any],
+    within_site_bootstrap: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Evaluate pre-declared 3-part improvement rule:
+      (a) Pooled outer AUC beats motion+age+sex with paired-bootstrap CI lower bound > 0;
+      (b) Mean per-institution AUC beats motion+age+sex with within-institution paired-bootstrap
+          CI lower bound > 0 AND beats the baseline in >= 4 of 5 institutions;
+      (c) Accuracy > majority-class accuracy (CI lower bound > majority) AND balanced accuracy > 0.5
+          (CI lower bound > 0.5).
+    """
+    pooled_delta_auc = float(vs_motion_age_sex["delta_auc"])
+    pooled_delta_auc_ci_lo = float(vs_motion_age_sex["delta_auc_ci"][0])
+    cond_a = (pooled_delta_auc > 0.0) and (pooled_delta_auc_ci_lo > 0.0)
+
+    mean_site_delta = float(within_site_bootstrap["delta_mean_site_auc"])
+    mean_site_delta_ci_lo = float(within_site_bootstrap["delta_mean_site_auc_ci"][0])
+    n_sites_beating = int(within_site_bootstrap["n_sites_beating_cov"])
+    n_sites_total = int(within_site_bootstrap["n_sites_total"])
+    min_sites_required = 4 if n_sites_total == 5 else max(1, math.ceil(0.8 * n_sites_total))
+    cond_b_ci = (mean_site_delta > 0.0) and (mean_site_delta_ci_lo > 0.0)
+    cond_b_sites = n_sites_beating >= min_sites_required
+    cond_b = cond_b_ci and cond_b_sites
+
+    maj_acc = float(pooled["majority_class_acc"])
+    acc = float(pooled["accuracy"])
+    acc_ci_lo = float(pooled["accuracy_ci"][0])
+    bacc = float(pooled["balanced_accuracy"])
+    bacc_ci_lo = float(pooled["balanced_accuracy_ci"][0])
+    cond_c_acc = (acc > maj_acc) and (acc_ci_lo > maj_acc)
+    cond_c_bacc = (bacc > 0.5) and (bacc_ci_lo > 0.5)
+    cond_c = cond_c_acc and cond_c_bacc
+
+    is_improvement = bool(cond_a and cond_b and cond_c)
+    outcome_wording = (
+        "improvement — hypothesis for a new cohort (NYU is not sealed)"
+        if is_improvement
+        else "no improvement over covariates in this design"
+    )
+    return {
+        "criterion_a_pooled_auc_beats_cov_ci_gt_0": cond_a,
+        "criterion_b_mean_site_auc_beats_cov_ci_gt_0": cond_b_ci,
+        "criterion_b_beats_cov_in_ge_4_of_5_sites": cond_b_sites,
+        "criterion_b_per_site_passed": cond_b,
+        "criterion_c_acc_beats_majority_ci": cond_c_acc,
+        "criterion_c_bacc_beats_half_ci": cond_c_bacc,
+        "criterion_c_passed": cond_c,
+        "n_sites_beating_cov": n_sites_beating,
+        "min_sites_required": min_sites_required,
+        "is_improvement": is_improvement,
+        "outcome_wording": outcome_wording,
+    }
+
+
 def _compute_fold_tangent_whitenings(
     covs: np.ndarray,
     institutions: np.ndarray,
@@ -1465,6 +1599,9 @@ def run_nested_cohort_evaluation(
         paired_cov = _paired_bootstrap_vs_cov(
             y, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
         )
+        within_site_boot = _within_institution_mean_auc_bootstrap(
+            y, inst, unique_sites, m_prob, cov_prob, n_boot=n_boot, seed=seed
+        )
         inst_boot = _institution_bootstrap_ci(
             y, inst, unique_sites, m_prob, m_pred, cov_prob, cov_pred, n_boot=n_boot, seed=seed
         )
@@ -1479,6 +1616,7 @@ def run_nested_cohort_evaluation(
         return {
             "pooled": pooled,
             "vs_motion_age_sex": paired_cov,
+            "within_site_bootstrap": within_site_boot,
             "institution_bootstrap": inst_boot,
             "per_institution": per_site,
         }
@@ -1507,23 +1645,12 @@ def run_nested_cohort_evaluation(
                     meta_info.update({"ensemble_kind": ekind, "uses_covariates": uses_cov})
             candidate_summaries[cid] = {**meta_info, **_summarize_model(outer_probs[cid], outer_preds[cid])}
 
-    # Pre-declared "improvement" criterion on nested_overall (requires BOTH subject-level AND institution-level CIs)
-    subj_auc_diff_ci_lo = float(nested_overall_summary["vs_motion_age_sex"]["delta_auc_ci"][0])
-    subj_acc_ci_lo = float(nested_overall_summary["pooled"]["accuracy_ci"][0])
-    inst_auc_diff_ci_lo = float(nested_overall_summary["institution_bootstrap"]["delta_auc_ci"][0])
-    inst_acc_ci_lo = float(nested_overall_summary["institution_bootstrap"]["accuracy_ci"][0])
+    # Pre-declared "improvement" criterion (a) & (b) & (c) on nested_overall
     maj_acc = float(nested_overall_summary["pooled"]["majority_class_acc"])
-    subj_beats_auc_cov = subj_auc_diff_ci_lo > 0.0
-    inst_beats_auc_cov = inst_auc_diff_ci_lo > 0.0
-    subj_beats_acc_maj = subj_acc_ci_lo > maj_acc
-    inst_beats_acc_maj = inst_acc_ci_lo > maj_acc
-    is_improvement = (
-        subj_beats_auc_cov and inst_beats_auc_cov and subj_beats_acc_maj and inst_beats_acc_maj
-    )
-    outcome_wording = (
-        "improvement — hypothesis for a new cohort (NYU is not sealed)"
-        if is_improvement
-        else "no improvement over covariates in this design"
+    improvement_check = evaluate_improvement_criterion(
+        pooled=nested_overall_summary["pooled"],
+        vs_motion_age_sex=nested_overall_summary["vs_motion_age_sex"],
+        within_site_bootstrap=nested_overall_summary["within_site_bootstrap"],
     )
 
     conv_by_cfg = {cid: int(sum(fmap.values())) for cid, fmap in sorted(conv_warnings_log.items())}
@@ -1538,14 +1665,7 @@ def run_nested_cohort_evaluation(
         "nested_overall": {
             **nested_overall_summary,
             "outer_fold_selections": outer_fold_selections,
-            "improvement_check": {
-                "subject_beats_motion_age_sex_auc_ci_gt_0": subj_beats_auc_cov,
-                "institution_beats_motion_age_sex_auc_ci_gt_0": inst_beats_auc_cov,
-                "subject_beats_majority_acc_ci_gt_maj": subj_beats_acc_maj,
-                "institution_beats_majority_acc_ci_gt_maj": inst_beats_acc_maj,
-                "is_improvement": is_improvement,
-                "outcome_wording": outcome_wording,
-            },
+            "improvement_check": improvement_check,
         },
         "nested_conn_only": nested_conn_summary,
         "candidates": candidate_summaries,

@@ -90,22 +90,133 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertGreater(auc_conn, 0.72)
         self.assertAlmostEqual(maj_acc, res["majority_class_acc"], places=6)
         self.assertGreater(acc_overall, maj_acc)
-        # Dual bootstrap CIs must both be reported
+        # Both institution cluster bootstrap and within-institution paired bootstrap must be reported
         self.assertIn("institution_bootstrap", res["nested_overall"])
+        self.assertIn("within_site_bootstrap", res["nested_overall"])
         inst_b = res["nested_overall"]["institution_bootstrap"]
+        ws_b = res["nested_overall"]["within_site_bootstrap"]
         self.assertEqual(inst_b["n_institutions"], 5)
+        self.assertEqual(ws_b["n_institutions"], 5)
         for key in ("roc_auc_ci", "accuracy_ci", "delta_auc_ci", "acc_minus_majority_ci"):
             self.assertEqual(len(inst_b[key]), 2)
+        for key in ("mean_site_roc_auc_ci", "delta_mean_site_auc_ci"):
+            self.assertEqual(len(ws_b[key]), 2)
         imp = res["nested_overall"]["improvement_check"]
-        self.assertIn("institution_beats_motion_age_sex_auc_ci_gt_0", imp)
-        self.assertIn("institution_beats_majority_acc_ci_gt_maj", imp)
         expected_imp = (
-            imp["subject_beats_motion_age_sex_auc_ci_gt_0"]
-            and imp["institution_beats_motion_age_sex_auc_ci_gt_0"]
-            and imp["subject_beats_majority_acc_ci_gt_maj"]
-            and imp["institution_beats_majority_acc_ci_gt_maj"]
+            imp["criterion_a_pooled_auc_beats_cov_ci_gt_0"]
+            and imp["criterion_b_mean_site_auc_beats_cov_ci_gt_0"]
+            and imp["criterion_b_beats_cov_in_ge_4_of_5_sites"]
+            and imp["criterion_c_acc_beats_majority_ci"]
+            and imp["criterion_c_bacc_beats_half_ci"]
         )
         self.assertEqual(imp["is_improvement"], expected_imp)
+        self.assertTrue(imp["is_improvement"])
+
+    def test_improvement_criterion_and_site_prevalence_offset_verdict(self) -> None:
+        sites = ["KKI", "NYU", "NeuroIMAGE", "OHSU", "Peking"]
+        unique_sites = list(sites)
+        rng = np.random.default_rng(77)
+
+        # Case 1: Site-prevalence-offset trap:
+        # Pooled AUC passes (a) and accuracy/bacc pass (c), while within-site discrimination
+        # is pure chance relative to baseline so (b) fails -> verdict MUST be "no improvement".
+        prevs = [0.15, 0.25, 0.45, 0.70, 0.85]
+        offsets = [-1.8, -1.0, 0.0, 1.0, 1.8]
+        y_list, inst_list, cov_list, mod_list = [], [], [], []
+        n_site = 120
+        for s, pv, off in zip(sites, prevs, offsets):
+            n_pos = int(round(pv * n_site))
+            ys = np.array([1] * n_pos + [0] * (n_site - n_pos), dtype=np.int64)
+            rng.shuffle(ys)
+            # Baseline has real within-site signal (~0.68); model adds strong site offset + weaker within-site signal (~0.56)
+            z_cov = rng.normal(0.0, 1.0, size=n_site) + 0.75 * ys
+            z_mod = off + rng.normal(0.0, 1.0, size=n_site) + 0.20 * ys
+            y_list.append(ys)
+            inst_list.extend([s] * n_site)
+            cov_list.append(1.0 / (1.0 + np.exp(-z_cov)))
+            mod_list.append(1.0 / (1.0 + np.exp(-z_mod)))
+
+        y_all = np.concatenate(y_list)
+        inst_all = np.array(inst_list)
+        cov_p = np.concatenate(cov_list)
+        mod_p = np.concatenate(mod_list)
+        mod_pred = (mod_p >= 0.50).astype(np.int64)
+        cov_pred = (cov_p >= 0.50).astype(np.int64)
+
+        pooled = rhyb._bootstrap_metric_ci(y_all, mod_p, mod_pred, n_boot=200, seed=42)
+        paired_cov = rhyb._paired_bootstrap_vs_cov(y_all, mod_p, mod_pred, cov_p, cov_pred, n_boot=200, seed=42)
+        within_site = rhyb._within_institution_mean_auc_bootstrap(
+            y_all, inst_all, unique_sites, mod_p, cov_p, n_boot=200, seed=42
+        )
+        verdict_trap = rhyb.evaluate_improvement_criterion(pooled, paired_cov, within_site)
+        self.assertTrue(verdict_trap["criterion_a_pooled_auc_beats_cov_ci_gt_0"])
+        self.assertTrue(verdict_trap["criterion_c_passed"])
+        self.assertFalse(verdict_trap["criterion_b_per_site_passed"])
+        self.assertFalse(verdict_trap["is_improvement"])
+        self.assertEqual(verdict_trap["outcome_wording"], "no improvement over covariates in this design")
+
+        # Case 2: Beats baseline on mean per-site AUC CI > 0, (a) and (c) pass,
+        # but only 3 of 5 sites beat baseline -> fails >= 4/5 check -> "no improvement"
+        mod_3of5 = cov_p.copy()
+        for s in sites[:3]:
+            m = inst_all == s
+            z = np.log(np.clip(cov_p[m], 1e-4, 1 - 1e-4) / (1 - np.clip(cov_p[m], 1e-4, 1 - 1e-4))) + 1.8 * y_all[m]
+            mod_3of5[m] = 1.0 / (1.0 + np.exp(-z))
+        for s in sites[3:]:
+            m = inst_all == s
+            mod_3of5[m] = cov_p[m]  # ties cov (not >)
+        pred_3of5 = (mod_3of5 >= 0.5).astype(np.int64)
+        verdict_3of5 = rhyb.evaluate_improvement_criterion(
+            rhyb._bootstrap_metric_ci(y_all, mod_3of5, pred_3of5, n_boot=200, seed=42),
+            rhyb._paired_bootstrap_vs_cov(y_all, mod_3of5, pred_3of5, cov_p, cov_pred, n_boot=200, seed=42),
+            rhyb._within_institution_mean_auc_bootstrap(y_all, inst_all, unique_sites, mod_3of5, cov_p, n_boot=200, seed=42),
+        )
+        self.assertTrue(verdict_3of5["criterion_a_pooled_auc_beats_cov_ci_gt_0"])
+        self.assertTrue(verdict_3of5["criterion_b_mean_site_auc_beats_cov_ci_gt_0"])
+        self.assertEqual(verdict_3of5["n_sites_beating_cov"], 3)
+        self.assertFalse(verdict_3of5["criterion_b_beats_cov_in_ge_4_of_5_sites"])
+        self.assertFalse(verdict_3of5["is_improvement"])
+
+        # Case 3: Genuine improvement on >= 4/5 sites, pooled CI > 0, within-site CI > 0,
+        # accuracy CI > majority, balanced_accuracy CI > 0.5 -> "improvement ..."
+        y_bal_l, inst_bal_l, cov_b_l, mod_b_l = [], [], [], []
+        for s in sites:
+            ys = np.array([1] * 45 + [0] * 55, dtype=np.int64)
+            rng.shuffle(ys)
+            zc = rng.normal(0.0, 1.0, size=100) + 0.5 * ys
+            zm = rng.normal(0.0, 1.0, size=100) + 1.6 * ys
+            y_bal_l.append(ys)
+            inst_bal_l.extend([s] * 100)
+            cov_b_l.append(1.0 / (1.0 + np.exp(-zc)))
+            mod_b_l.append(1.0 / (1.0 + np.exp(-zm)))
+        yb = np.concatenate(y_bal_l)
+        ib = np.array(inst_bal_l)
+        cb = np.concatenate(cov_b_l)
+        mb = np.concatenate(mod_b_l)
+        mpred = (mb >= 0.65).astype(np.int64)
+        cpred = (cb >= 0.65).astype(np.int64)
+        verdict_pass = rhyb.evaluate_improvement_criterion(
+            rhyb._bootstrap_metric_ci(yb, mb, mpred, n_boot=200, seed=42),
+            rhyb._paired_bootstrap_vs_cov(yb, mb, mpred, cb, cpred, n_boot=200, seed=42),
+            rhyb._within_institution_mean_auc_bootstrap(yb, ib, unique_sites, mb, cb, n_boot=200, seed=42),
+        )
+        self.assertTrue(verdict_pass["criterion_a_pooled_auc_beats_cov_ci_gt_0"])
+        self.assertTrue(verdict_pass["criterion_b_per_site_passed"])
+        self.assertTrue(verdict_pass["criterion_c_passed"])
+        self.assertTrue(verdict_pass["is_improvement"])
+        self.assertEqual(verdict_pass["outcome_wording"], "improvement — hypothesis for a new cohort (NYU is not sealed)")
+
+        # Case 4: Same genuine probabilities, but threshold collapsed -> acc/bacc fail (c) -> "no improvement"
+        bad_pred = np.zeros_like(yb)
+        verdict_fail_c = rhyb.evaluate_improvement_criterion(
+            rhyb._bootstrap_metric_ci(yb, mb, bad_pred, n_boot=200, seed=42),
+            rhyb._paired_bootstrap_vs_cov(yb, mb, bad_pred, cb, cpred, n_boot=200, seed=42),
+            rhyb._within_institution_mean_auc_bootstrap(yb, ib, unique_sites, mb, cb, n_boot=200, seed=42),
+        )
+        self.assertTrue(verdict_fail_c["criterion_a_pooled_auc_beats_cov_ci_gt_0"])
+        self.assertTrue(verdict_fail_c["criterion_b_per_site_passed"])
+        self.assertFalse(verdict_fail_c["criterion_c_passed"])
+        self.assertFalse(verdict_fail_c["is_improvement"])
 
     def test_pure_null_nested_selection_removes_optimism_multiple_seeds(self) -> None:
         overall_aucs = []

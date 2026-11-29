@@ -143,12 +143,12 @@ All meta-learners (`ENS_03`–`ENS_06`) use `LogisticRegression(C=1.0, class_wei
 - **Paired Bootstrap Contrasts vs. `motion_age_sex` Baseline:** $\Delta\text{AUC}$ (pooled and per-institution), $\Delta\text{Accuracy}$, $\Delta\text{Balanced Accuracy}$ plus $\text{Accuracy} - \text{Majority Accuracy}$ under **both** subject-level and institution-level bootstraps.
 
 ### Pre-Declared Criterion for "Improvement" (Primary $N = 564$ Outer `NESTED_OVERALL`)
-Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if the co-primary discrimination and accuracy checks clear the threshold under **BOTH** subject-level and institution-level bootstraps **without** relying on site-prevalence confounding:
-1. Pooled outer ROC-AUC beats the `motion + age + sex` baseline with 95% paired-bootstrap CI **lower bound strictly $> 0$** under **BOTH** subject-level and institution-level resamples, **AND**
-2. **Co-Primary Within-Site Check:** Mean per-site outer ROC-AUC exceeds both `0.50` and the `motion + age + sex` baseline's mean per-site outer ROC-AUC (confirming genuine within-institution discrimination rather than site-prevalence inflation of pooled AUC), **AND**
-3. Pooled outer Accuracy beats the majority-class accuracy with 95% bootstrap CI **lower bound strictly $> \text{majority\_acc}$** under **BOTH** subject-level and institution-level resamples.
+Declared **`"improvement — hypothesis for a new cohort (NYU is not sealed)"`** if and only if **all three** criteria **(a)**, **(b)**, and **(c)** hold simultaneously:
+- **(a) Pooled Outer ROC-AUC vs. Covariate Baseline:** Pooled outer ROC-AUC beats the recomputed `motion + age + sex` baseline with 95% paired stratified bootstrap CI **lower bound strictly $> 0$**.
+- **(b) Co-Primary Within-Site Mean ROC-AUC & Cross-Site Consistency:** Unweighted **mean per-institution ROC-AUC** beats the `motion + age + sex` baseline's mean per-institution ROC-AUC with a **within-institution stratified paired-bootstrap** (resampling subjects within each institution, recomputing per-site AUCs and averaging them across all 5 institutions) 95% CI **lower bound strictly $> 0$**, **AND** the model beats the `motion + age + sex` baseline in **at least 4 of the 5 institutions** ($\text{AUC}_{\text{site}} > \text{AUC}_{\text{cov,site}}$ in $\ge 4/5$ sites).
+- **(c) Classification Utility Beyond Majority Class & Chance Balanced Accuracy:** Pooled outer **Accuracy** exceeds the majority-class accuracy with 95% bootstrap CI **lower bound strictly $> \text{majority\_acc}$**, **AND** pooled outer **Balanced Accuracy** exceeds `0.50` with 95% bootstrap CI **lower bound strictly $> 0.50$**.
 
-Otherwise, the mandatory outcome is: **`"no improvement over covariates in this design"`**.
+Otherwise, the mandatory outcome is: **`"no improvement over covariates in this design"`**. (Institution-level $G = 5$ cluster-bootstrap CIs are also reported alongside as a conservative cluster-level sensitivity summary.)
 
 ---
 
