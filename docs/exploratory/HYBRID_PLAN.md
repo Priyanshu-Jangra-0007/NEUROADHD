@@ -157,6 +157,22 @@ Otherwise, that question's mandatory outcome is: **`"no improvement over covaria
 
 - **Why No Permutation Test Is Used:** No outer permutation $p$-value is computed because the outer LOIO scores produced by the nested inner-LOIO selection procedure already account for configuration and hyperparameter selection (no optimistic in-sample selection bias leaks into the outer test predictions), while paired `97.5%` bootstraps directly evaluate contrast uncertainty against `motion_age_sex` and majority-class accuracy.
 
+### Pre-Freeze Statistical Power & False-Positive Estimates (`Q2` Only; Real Site Sizes)
+All values below are **synthetic power estimates** (`50` fixed-seed synthetic datasets per regime, zero early stopping) evaluated using `Q2` nested selection at the real `primary_564` site sizes (`Peking = 189`, `KKI = 79`, `NeuroIMAGE = 42`, `OHSU = 58`, `NYU = 196`; $N = 564$) under the **full three-criterion `(a)+(b)+(c)` verdict** against `motion_age_sex` at `97.5%` paired-bootstrap intervals:
+
+- **Simulation Simplifications:** Each replicate used `n_boot = 200` bootstrap resamples (vs. `2,000` in real execution), a compact surrogate connectivity space (`253` edges from `K = 23` ROIs with `40` signal-carrying edges and no time-series tangent precompute) feeding `HYB_01`, `HYB_12` and all `6` `Q2` candidates (`HYB_30`–`HYB_32`, `ENS_04`–`ENS_06`), and an additive orthogonal Gaussian-latent logistic signal model ($\text{cov\_mean} \approx 0.66$) without scanner-shift batch artifacts.
+
+| Synthetic Regime (50 Fixed Seeds Each, `Q2` Full 3-Criterion Estimate) | Seed Range | Mean Covariate AUC (`motion_age_sex`) | Mean Conn-Only AUC (`Q1` Estimate) | Mean `Q2` Pooled AUC | Criterion Counts `(a)` / `(b)` / `(c)` | Estimated Verdict Rate (`FPR` or `Power`) | Wilson 95% CI |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Null** (`0` connectivity signal; FPR) | `1000–1049` | `0.6589` | `0.4988` | `0.6501` | `0/50` / `0/50` / `26/50` | **`0.0%` (`0/50` FPR estimate)** | **`[0.0%, 7.1%]`** |
+| **Additive small signal** (target `~0.55`; realized `0.531`) | `2000–2049` | `0.6637` | `0.5309` | `0.6609` | `2/50` / `0/50` / `29/50` | **`0.0%` (`0/50` power estimate)** | **`[0.0%, 7.1%]`** |
+| **Additive modest signal** (target `~0.60`; realized `0.585`) | `3000–3049` | `0.6584` | `0.5854` | `0.6796` | `10/50` / `7/50` / `38/50` | **`10.0%` (`5/50` power estimate)** | **`[4.3%, 21.4%]`** |
+| **Additive moderate signal** (realized `0.649`) | `4000–4049` | `0.6642` | `0.6489` | `0.7228` | `37/50` / `26/50` / `49/50` | **`48.0%` (`24/50` power estimate)** | **`[34.8%, 61.5%]`** |
+| **Additive strong signal** (realized `0.700`) | `5000–5049` | `0.6751` | `0.6999` | `0.7680` | `50/50` / `49/50` / `50/50` | **`98.0%` (`49/50` power estimate)** | **`[89.5%, 99.6%]`** |
+
+- **Interpretation & Detectable Effect Ceiling:** Under these synthetic estimates, **`a negative result cannot rule out effects smaller than additive connectivity-only AUC ~0.68–0.70`** (where estimated `Q2` full-verdict power reaches `~80%+`; for incremental connectivity signals corresponding to connectivity-only AUC `0.55–0.65`, estimated `Q2` power is `0.0%–48.0%`).
+- **Expected `Q1` Outcome:** Because **`Q1`'s comparison bar (`0.649` from `motion_age_sex`) is far above the best connectivity-only AUC seen in Study 2b (`0.551`)**, `Q1` is expected to report `"no improvement over covariates in this design"` (requiring connectivity alone without covariates to exceed covariate-level discrimination across $\ge 4/5$ sites at `97.5%` confidence).
+
 ---
 
 ## 6. Execution Controls, Failure Policy, Privacy & Runtime Budget
