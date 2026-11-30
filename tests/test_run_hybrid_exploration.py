@@ -278,7 +278,10 @@ class TestRunHybridExploration(unittest.TestCase):
         self.assertTrue(verdict_pass["criterion_b_per_site_passed"])
         self.assertTrue(verdict_pass["criterion_c_passed"])
         self.assertTrue(verdict_pass["is_improvement"])
-        self.assertEqual(verdict_pass["outcome_wording"], "improvement — hypothesis for a new cohort (NYU is not sealed)")
+        self.assertEqual(
+            verdict_pass["outcome_wording"],
+            "a hypothesis for a new cohort; NYU is not sealed, so this is not confirmation",
+        )
 
         # Case 4: Same genuine probabilities, but threshold collapsed -> acc/bacc fail (c) -> "no improvement"
         bad_pred = np.zeros_like(yb)

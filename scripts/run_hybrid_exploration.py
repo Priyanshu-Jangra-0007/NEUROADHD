@@ -1013,7 +1013,7 @@ def evaluate_improvement_criterion(
 
     is_improvement = bool(cond_a and cond_b and cond_c)
     outcome_wording = (
-        "improvement — hypothesis for a new cohort (NYU is not sealed)"
+        "a hypothesis for a new cohort; NYU is not sealed, so this is not confirmation"
         if is_improvement
         else "no improvement over covariates in this design"
     )
