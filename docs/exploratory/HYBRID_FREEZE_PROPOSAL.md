@@ -12,9 +12,9 @@
 
 | Component | Path | SHA-256 Checksum |
 | :--- | :--- | :--- |
-| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `fbe08906bbf78a90b5959a4e5d9a8903cf591421c38da3056b7d5d8713604185` |
-| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `24b0458e7e908cef5c9aa02f2544d5acccc957fc0cec20e366237aef3ba37182` |
-| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `7612553a6b21ec5771a3e1a1c78dfdc1614d80ab1ffe7bd3aae72d7e58b0d7ce` |
+| **Protocol Plan** | [`docs/exploratory/HYBRID_PLAN.md`](HYBRID_PLAN.md) | `a64f388d63068733a5e186bdf4c37abb4f5fe30529fe463da66a06badf1830a8` |
+| **Analysis Runner** | [`scripts/run_hybrid_exploration.py`](../../scripts/run_hybrid_exploration.py) | `a955246d089b8faa4787e5ef1b8debbf2cb40dd9b8736b49ce5065f6122084f4` |
+| **Synthetic Test Suite** | [`tests/test_run_hybrid_exploration.py`](../../tests/test_run_hybrid_exploration.py) | `17f31bb67449e7a1690abd8b8bf61611c01fcfa6b6b05547143a3eba1eea238b` |
 | **Slow Rehearsal Tests** | [`scripts/run_hybrid_slow_tests.py`](../../scripts/run_hybrid_slow_tests.py) | `e821e78e4e87bd3725740e087b00da4311b0e15b947fa8ffb0add07076fd433d` |
 
 ---
