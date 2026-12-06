@@ -1,0 +1,191 @@
+{
+  "stage1_manifest": {
+    "split_summary": {
+      "KKI": {
+        "total": 12,
+        "test_release_only": 11,
+        "motion_qc": 1,
+        "missing_qc": 0
+      },
+      "NYU": {
+        "total": 67,
+        "test_release_only": 41,
+        "motion_qc": 20,
+        "missing_qc": 6
+      },
+      "OHSU": {
+        "total": 42,
+        "test_release_only": 21,
+        "motion_qc": 21,
+        "missing_qc": 0
+      },
+      "Peking": {
+        "total": 42,
+        "test_release_only": 40,
+        "motion_qc": 2,
+        "missing_qc": 0
+      }
+    },
+    "manifest_sha256": "55514148d371b3407f227d7da6bdecb2182ff13a7b46e7ab7f827a97490ceb29"
+  },
+  "stage2_frozen": {
+    "train_n": 564,
+    "tau_b_frozen": 0.475,
+    "tau_a_frozen": 0.475,
+    "model_joblib_sha256": "d28c2ead6e43f6c37da0cf44cc5cbaefcb3c33a7cb2af6a128c3b3034ed2afef"
+  },
+  "headline_161_with_iq": {
+    "model_b": {
+      "n": 161,
+      "n_tdc": 75,
+      "n_adhd": 86,
+      "roc_auc": 0.7232558139534884,
+      "accuracy": 0.6583850931677019,
+      "majority_baseline_acc": 0.5341614906832298,
+      "balanced_accuracy": 0.6529457364341085,
+      "sensitivity": 0.7325581395348837,
+      "specificity": 0.5733333333333334,
+      "cm": {
+        "tn": 43,
+        "fp": 32,
+        "fn": 23,
+        "tp": 63
+      }
+    },
+    "model_a": {
+      "n": 161,
+      "n_tdc": 75,
+      "n_adhd": 86,
+      "roc_auc": 0.6449612403100775,
+      "accuracy": 0.6335403726708074,
+      "majority_baseline_acc": 0.5341614906832298,
+      "balanced_accuracy": 0.6237209302325581,
+      "sensitivity": 0.7674418604651163,
+      "specificity": 0.48,
+      "cm": {
+        "tn": 36,
+        "fp": 39,
+        "fn": 20,
+        "tp": 66
+      }
+    },
+    "bootstrap_2000": {
+      "b_ci95": [
+        0.6474379844961241,
+        0.8007906976744186
+      ],
+      "b_frac_gt_050": 1.0,
+      "a_ci95": [
+        0.5594321705426357,
+        0.7315503875968992
+      ],
+      "a_frac_gt_050": 0.9995,
+      "b_minus_a_mean": 0.07798201550387597,
+      "b_minus_a_ci95": [
+        0.012089147286821714,
+        0.14552713178294563
+      ],
+      "b_minus_a_frac_gt_0": 0.991
+    },
+    "per_site": {
+      "KKI": {
+        "model_b": {
+          "n": 12,
+          "n_tdc": 8,
+          "n_adhd": 4,
+          "roc_auc": 0.71875,
+          "accuracy": 0.4166666666666667,
+          "majority_baseline_acc": 0.6666666666666666,
+          "balanced_accuracy": 0.5,
+          "sensitivity": 0.75,
+          "specificity": 0.25,
+          "cm": {
+            "tn": 2,
+            "fp": 6,
+            "fn": 1,
+            "tp": 3
+          }
+        },
+        "model_a_auc": 0.671875
+      },
+      "NYU": {
+        "model_b": {
+          "n": 65,
+          "n_tdc": 20,
+          "n_adhd": 45,
+          "roc_auc": 0.6755555555555556,
+          "accuracy": 0.6923076923076923,
+          "majority_baseline_acc": 0.6923076923076923,
+          "balanced_accuracy": 0.5972222222222222,
+          "sensitivity": 0.8444444444444444,
+          "specificity": 0.35,
+          "cm": {
+            "tn": 7,
+            "fp": 13,
+            "fn": 7,
+            "tp": 38
+          }
+        },
+        "model_a_auc": 0.6066666666666667
+      },
+      "OHSU": {
+        "model_b": {
+          "n": 42,
+          "n_tdc": 24,
+          "n_adhd": 18,
+          "roc_auc": 0.6319444444444444,
+          "accuracy": 0.5952380952380952,
+          "majority_baseline_acc": 0.5714285714285714,
+          "balanced_accuracy": 0.5833333333333333,
+          "sensitivity": 0.5,
+          "specificity": 0.6666666666666666,
+          "cm": {
+            "tn": 16,
+            "fp": 8,
+            "fn": 9,
+            "tp": 9
+          }
+        },
+        "model_a_auc": 0.6145833333333333
+      },
+      "Peking": {
+        "model_b": {
+          "n": 42,
+          "n_tdc": 23,
+          "n_adhd": 19,
+          "roc_auc": 0.8192219679633866,
+          "accuracy": 0.7380952380952381,
+          "majority_baseline_acc": 0.5476190476190477,
+          "balanced_accuracy": 0.7334096109839817,
+          "sensitivity": 0.6842105263157895,
+          "specificity": 0.782608695652174,
+          "cm": {
+            "tn": 18,
+            "fp": 5,
+            "fn": 6,
+            "tp": 13
+          }
+        },
+        "model_a_auc": 0.5503432494279177
+      }
+    }
+  },
+  "fallback_2_without_iq_untested": [
+    {
+      "ID": "0021008",
+      "site": "NYU",
+      "diagnosis": 1,
+      "prob_a": 0.7243249981187234,
+      "pred_a": 1,
+      "correct": true
+    },
+    {
+      "ID": "0021030",
+      "site": "NYU",
+      "diagnosis": 1,
+      "prob_a": 0.7178820519938607,
+      "pred_a": 1,
+      "correct": true
+    }
+  ]
+}

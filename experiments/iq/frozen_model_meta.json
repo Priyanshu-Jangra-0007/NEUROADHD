@@ -1,0 +1,6 @@
+{
+  "train_n": 564,
+  "tau_b_frozen": 0.475,
+  "tau_a_frozen": 0.475,
+  "model_joblib_sha256": "d28c2ead6e43f6c37da0cf44cc5cbaefcb3c33a7cb2af6a128c3b3034ed2afef"
+}
