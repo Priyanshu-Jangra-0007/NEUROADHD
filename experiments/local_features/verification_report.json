@@ -1,0 +1,171 @@
+{
+  "archives": [
+    {
+      "name": "KKI_falff_filtfix.tar.gz",
+      "bytes": 8975976,
+      "sha256": "cbae06d219cfaf8ce40ae598a92b6e16a360beac88099d4a266addc3946f824a",
+      "n_files": 168
+    },
+    {
+      "name": "KKI_reho_filtfix.tar.gz",
+      "bytes": 9034894,
+      "sha256": "6e46b41ddf226f485c895a9cb4f6ffd07f98748ccb7f7e41e48a199083547c54",
+      "n_files": 168
+    },
+    {
+      "name": "NYU_falff_filtfix.tar.gz",
+      "bytes": 41026694,
+      "sha256": "48b5459ff6c2da7dc5763ecd985458b67bf832729cd2a572670b16ffe729d576",
+      "n_files": 620
+    },
+    {
+      "name": "NYU_reho_filtfix.tar.gz",
+      "bytes": 40651351,
+      "sha256": "d414880057e8697f973301a790b8661a7931045f0d036ffd6c0f0c1584475653",
+      "n_files": 620
+    },
+    {
+      "name": "NeuroIMAGE_falff_filtfix.tar.gz",
+      "bytes": 5403748,
+      "sha256": "25a3415ce0c900b045f922dbab5325de65a7d3d43a07df61742906662b467735",
+      "n_files": 98
+    },
+    {
+      "name": "NeuroIMAGE_reho_filtfix.tar.gz",
+      "bytes": 5333509,
+      "sha256": "af2e3acff4970f7d5fe1c3d13efd86285c2279d5942dd55128124dfb45cb6b5b",
+      "n_files": 98
+    },
+    {
+      "name": "OHSU_falff_filtfix.tar.gz",
+      "bytes": 26115619,
+      "sha256": "24ab1fd83c6e11f59224d7e99aa781ce36ab418912609aad813197508550b2e7",
+      "n_files": 318
+    },
+    {
+      "name": "OHSU_reho_filtfix.tar.gz",
+      "bytes": 25629097,
+      "sha256": "416b5972ece0625a7e9b7d615cd54e7ead1d41e206f94875e20d02f8f410b01f",
+      "n_files": 318
+    },
+    {
+      "name": "Peking_1_falff_filtfix.tar.gz",
+      "bytes": 9298367,
+      "sha256": "3d912ea86228f27d7f7e2bba56fb4bc14a3d8ac2ab794aa0cb4a783efae7b6b7",
+      "n_files": 172
+    },
+    {
+      "name": "Peking_1_reho_filtfix.tar.gz",
+      "bytes": 9214665,
+      "sha256": "18cb127ff5a521ee60b56ef5e415129cff13679969973542a975017df77cbd27",
+      "n_files": 172
+    },
+    {
+      "name": "Peking_2_falff_filtfix.tar.gz",
+      "bytes": 7329598,
+      "sha256": "6174f39023d4b00cb609be34843640dc73cfe068d7ec268c89f1185bf1bb9bef",
+      "n_files": 136
+    },
+    {
+      "name": "Peking_2_reho_filtfix.tar.gz",
+      "bytes": 7245749,
+      "sha256": "c6604725948d6c420ccc2193b075f44b39a1600d3e5954b6847fdf3c12caf6fc",
+      "n_files": 136
+    },
+    {
+      "name": "Peking_3_falff_filtfix.tar.gz",
+      "bytes": 4361005,
+      "sha256": "c5495fb281bc4f52cc75f9698391782e4b901abe4fddce66f6416392d7d1ce9b",
+      "n_files": 86
+    },
+    {
+      "name": "Peking_3_reho_filtfix.tar.gz",
+      "bytes": 4312921,
+      "sha256": "07ea9a0c0075f12097cffd33ec3da200839fea567932921fc7aeef60d9146d96",
+      "n_files": 86
+    },
+    {
+      "name": "falff_testRelease.tar",
+      "bytes": 21596160,
+      "sha256": "dd6b63f75559f35e8238deb1bd1e74cfa974a36c3770a52ba342881d06e4a6d3",
+      "n_files": 210
+    },
+    {
+      "name": "reho_testRelease.tar",
+      "bytes": 21432320,
+      "sha256": "cf12c59796a2ac2a6c5f0b23a1c691fe8ced0c0d1182deff3424a6ca47f327a3",
+      "n_files": 210
+    }
+  ],
+  "total_bytes": 246961673,
+  "atlas_shape": [
+    49,
+    58,
+    47
+  ],
+  "n_rois": 190,
+  "roi_voxel_counts": {
+    "min": 45,
+    "median": 175,
+    "max": 279
+  },
+  "coverage_per_site": {
+    "KKI": {
+      "total": 79,
+      "falff": 79,
+      "reho": 79
+    },
+    "NYU": {
+      "total": 196,
+      "falff": 196,
+      "reho": 196
+    },
+    "NeuroIMAGE": {
+      "total": 42,
+      "falff": 42,
+      "reho": 42
+    },
+    "OHSU": {
+      "total": 58,
+      "falff": 58,
+      "reho": 58
+    },
+    "Peking": {
+      "total": 189,
+      "falff": 189,
+      "reho": 189
+    }
+  },
+  "shape_mismatches": 0,
+  "affine_mismatches": 0,
+  "scaling_summary": {
+    "falff_train_release": {
+      "n": 564,
+      "mean": 0.514213144846236,
+      "std": 0.1429903303477173,
+      "p05": 0.23548418826961814,
+      "p95": 0.6880694936460399
+    },
+    "falff_test_release": {
+      "n": 0,
+      "mean": null,
+      "std": null,
+      "p05": null,
+      "p95": null
+    },
+    "reho_train_release": {
+      "n": 564,
+      "mean": 0.4395250946702464,
+      "std": 0.12438631457192924,
+      "p05": 0.1994753647053762,
+      "p95": 0.6087744824918173
+    },
+    "reho_test_release": {
+      "n": 0,
+      "mean": null,
+      "std": null,
+      "p05": null,
+      "p95": null
+    }
+  }
+}

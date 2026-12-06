@@ -59,7 +59,6 @@ def parse_athena_1d_timeseries(text: str) -> Tuple[List[str], np.ndarray]:
     ts = np.asarray(rows, dtype=np.float64)
     return roi_names, ts
 
-
 def compute_valid_roi_mask(ts_list: List[np.ndarray]) -> np.ndarray:
     """
     Define valid ROI mask ONCE across all provided development scans:

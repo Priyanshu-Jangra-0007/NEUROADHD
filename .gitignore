@@ -68,6 +68,11 @@ final_candidate/cache/
 experiments/**/*.joblib
 **/experiments/**/*.joblib
 **/experiments/**/*.log
+experiments/**/extracted/
+experiments/**/*.npz
+*.tar
+*.tar.gz
+_to_delete/
 
 # QA screenshots
 NeuroADHD_ModelDashboard/output/qa_screenshots/
