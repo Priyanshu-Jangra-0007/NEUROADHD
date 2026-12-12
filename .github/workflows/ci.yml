@@ -30,3 +30,25 @@ jobs:
                  NeuroADHD_ModelDashboard/backend/tests -q
       - name: Test Study 2 / exploratory scripts
         run: pytest tests -q
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: pip-audit (pinned Python dependencies)
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r NeuroADHD/requirements.txt --no-deps --disable-pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: npm audit + build (dashboard frontend)
+        working-directory: NeuroADHD_ModelDashboard/frontend
+        run: |
+          npm ci
+          npm audit --audit-level=high
+          npm run build

@@ -1,6 +1,7 @@
 """FastAPI backend server for the NeuroADHD Model Dashboard."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.concurrency import run_in_threadpool
 
 # Dynamic path resolution to import inference logic from NeuroADHD
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
@@ -185,6 +187,8 @@ def get_latest_html_report():
 
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB upload limit
+# At most this many inferences run at once; extra uploads wait instead of exhausting CPU/RAM.
+_INFERENCE_SLOTS = asyncio.Semaphore(int(os.environ.get("NEUROADHD_MAX_CONCURRENT_INFERENCE", "2")))
 
 
 @app.post("/api/predict/subject")
@@ -233,7 +237,10 @@ async def predict_subject(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
         try:
-            raw_result = predict_single_subject(temp_path)
+            # Inference is CPU-bound and synchronous: run it off the event loop so one upload
+            # cannot stall every other request (health checks, status polling).
+            async with _INFERENCE_SLOTS:
+                raw_result = await run_in_threadpool(predict_single_subject, temp_path)
         except ValueError as val_err:
             raise HTTPException(status_code=400, detail=str(val_err))
         except FileNotFoundError:

@@ -26,6 +26,7 @@ export function ReportView() {
       <div style={{ border: "1px solid var(--border-color)", borderRadius: "var(--radius-md)", overflow: "hidden", height: "700px", background: "#ffffff" }}>
         <iframe
           src={reportUrl}
+          sandbox=""
           title="Benchmark Report"
           style={{ width: "100%", height: "100%", border: "none" }}
         />

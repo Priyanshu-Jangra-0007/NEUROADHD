@@ -23,8 +23,31 @@ FISHER_EPSILON = 1e-7
 EXPECTED_SUBJECTS = 154
 
 
+# Hard limits applied BEFORE parsing. pandas de-duplicates repeated header names in quadratic
+# time, so a ~6 MB single-row file with 1.5M identical column names keeps a CPU busy for hours.
+MAX_TIMEPOINTS = 5_000          # ADHD-200 scans have <= ~300 frames
+MAX_ROWS = N_ROIS + 1           # header + 200 ROI rows
+
+
+def _precheck_csv_shape(path: Path) -> None:
+    """Cheaply reject CSVs with absurd row/column counts without invoking the pandas parser."""
+    with open(path, "rb") as fh:
+        header = fh.readline(MAX_TIMEPOINTS * 64)  # bounded read: no unbounded line allocation
+        if not header.endswith((b"\n", b"\r")) and fh.read(1):
+            raise ValueError("header line is too long; not a CC200 ROI time-series file")
+        n_cols = header.count(b",") + 1
+        if n_cols > MAX_TIMEPOINTS + 1:
+            raise ValueError(f"too many columns ({n_cols}); at most {MAX_TIMEPOINTS} timepoints are supported")
+        n_rows = 0
+        for _ in fh:
+            n_rows += 1
+            if n_rows > MAX_ROWS:
+                raise ValueError(f"too many rows; expected exactly {N_ROIS} ROI rows")
+
+
 def load_roi_timeseries(path: Path) -> tuple[np.ndarray, int]:
     """Return a (timepoints, ROIs) float64 matrix and original timepoint count."""
+    _precheck_csv_shape(Path(path))
     frame = pd.read_csv(path)
     if frame.shape[0] != N_ROIS:
         raise ValueError(f"expected 200 ROI rows, found {frame.shape[0]}")

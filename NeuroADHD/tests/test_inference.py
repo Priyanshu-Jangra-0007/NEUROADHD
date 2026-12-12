@@ -96,6 +96,40 @@ class TestSingleSubjectInference(unittest.TestCase):
             result = predict_single_subject(ok)
             self.assertEqual(result["input_validation"]["timepoints"], 50)
 
+    def test_degenerate_perfectly_correlated_scan_is_rejected(self):
+        """All-ROIs-identical / drift-only scans used to score 0.81 (strong ADHD); reject them."""
+        rng = np.random.RandomState(3)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cases = {
+                "common_signal": np.repeat(rng.randn(120, 1), 200, axis=1) * np.arange(1, 201),
+                "drift": np.tile(np.arange(120)[:, None], (1, 200)) + rng.randn(120, 200) * 0.01,
+            }
+            for name, ts in cases.items():
+                df = pd.DataFrame(ts.T)
+                df.insert(0, "ROI", np.arange(1, 201))
+                path = Path(tmp_dir) / f"{name}.csv"
+                df.to_csv(path, index=False)
+                with self.assertRaises(ValueError, msg=name) as ctx:
+                    predict_single_subject(path)
+                self.assertIn("degenerate", str(ctx.exception))
+
+    def test_csv_shape_limits_reject_hostile_files_quickly(self):
+        """Duplicate header names make pandas quadratic: 1.5M columns would take hours."""
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            wide = Path(tmp_dir) / "wide.csv"
+            wide.write_text("ROI," + ",".join(["a"] * 300_000) + "\n1," + ",".join(["1"] * 300_000) + "\n")
+            many_rows = Path(tmp_dir) / "rows.csv"
+            many_rows.write_text("ROI,a,b,c\n" + "\n".join(f"{i},1,2,3" for i in range(5_000)))
+            one_line = Path(tmp_dir) / "one_line.csv"
+            one_line.write_text("x" * 2_000_000)
+            for bad in (wide, many_rows, one_line):
+                start = time.perf_counter()
+                with self.assertRaises(ValueError, msg=bad.name):
+                    predict_single_subject(bad)
+                self.assertLess(time.perf_counter() - start, 2.0, f"{bad.name} not rejected fast")
+
 
 if __name__ == "__main__":
     unittest.main()
