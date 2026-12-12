@@ -143,6 +143,17 @@ class TestPredictSubjectAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("timepoints", response.json()["detail"])
 
+    def test_hostile_wide_csv_rejected_fast(self):
+        import time
+
+        body = "ROI," + ",".join(["a"] * 300_000) + "\n1," + ",".join(["1"] * 300_000) + "\n"
+        start = time.perf_counter()
+        response = self.client.post(
+            "/api/predict/subject", files={"file": ("roi_CC200.csv", io.BytesIO(body.encode()), "text/csv")}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertLess(time.perf_counter() - start, 5.0)
+
     def test_health_endpoint(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)

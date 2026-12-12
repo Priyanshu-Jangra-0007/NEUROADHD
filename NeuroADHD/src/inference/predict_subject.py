@@ -39,6 +39,9 @@ from src.features.extract_cc200_connectivity import (
 # Pearson correlations from very short series are dominated by noise (with 2 timepoints every
 # edge is exactly +/-1). ADHD-200 scans have >= 50 frames, which the test-suite also asserts.
 MIN_TIMEPOINTS = 50
+# Real preprocessed resting-state data has median |r| well below 0.5; reject near-total correlation.
+MAX_SATURATED_EDGE_FRACTION = 0.01
+MAX_MEDIAN_ABS_CORR = 0.95
 
 DEFAULT_PIPELINE = BENCHMARK_ROOT / "results/final_locked/final_preprocessing_pipeline.joblib"
 DEFAULT_MODEL = BENCHMARK_ROOT / "results/final_locked/final_model.joblib"
@@ -79,6 +82,15 @@ def extract_connectivity_vector(time_by_roi: np.ndarray) -> np.ndarray:
     # Extract upper-triangle edges (k=1)
     tri_i, tri_j = np.triu_indices(N_ROIS, k=1)
     edge_corr = corr[tri_i, tri_j]
+
+    # Degenerate scans (all ROIs share one signal, linear drift, rank-1 data) give correlations of
+    # ~1 everywhere. The frozen model scores such inputs as strongly ADHD (0.81), so refuse them.
+    saturated = float(np.mean(np.abs(edge_corr) >= 1.0 - FISHER_EPSILON))
+    if saturated > MAX_SATURATED_EDGE_FRACTION or float(np.median(np.abs(edge_corr))) > MAX_MEDIAN_ABS_CORR:
+        raise ValueError(
+            "Input scan is degenerate: ROI time series are almost perfectly correlated "
+            f"({saturated:.1%} of edges saturated). Check preprocessing/export of this scan."
+        )
 
     # Clip to avoid arctanh singularity at +/- 1.0
     clipped = np.clip(edge_corr, -1.0 + FISHER_EPSILON, 1.0 - FISHER_EPSILON)
