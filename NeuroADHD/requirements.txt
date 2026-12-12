@@ -114,3 +114,12 @@ webencodings==0.6.1
 websocket-client==1.9.2
 widgetsnbextension==4.0.16
 xgboost==3.2.0
+# Added: imported by the dashboard backend, benchmark/experiment scripts and tests but previously missing
+fastapi==0.168.0
+imbalanced-learn==0.14.2
+neuroCombat==0.2.12
+nilearn==0.14.1
+pytest==9.2.0
+reportlab==4.4.4
+shap==0.51.0
+uvicorn==0.56.0

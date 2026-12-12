@@ -23,15 +23,20 @@ from sklearn.pipeline import Pipeline
 from imblearn.over_sampling import SMOTE
 
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
 class TestFollowupLeakage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Load connectivity features
-        feat_path = Path("NeuroADHD/data/adhd200/features/cc200/cc200_connectivity_features.csv")
+        feat_path = REPO_ROOT / "NeuroADHD/data/adhd200/features/cc200/cc200_connectivity_features.csv"
+        if not feat_path.is_file():
+            raise unittest.SkipTest(f"Feature table not in repository (gitignored): {feat_path}")
         df_feat = pd.read_csv(feat_path)
         
         # Load phenotypes
-        match_path = Path("ADHD200_Official/metadata/official_cc200_phenotype_match.csv")
+        match_path = REPO_ROOT / "ADHD200_Official/metadata/official_cc200_phenotype_match.csv"
         df_match = pd.read_csv(match_path)
         
         df_feat["norm_id"] = df_feat["subject_id"].astype(str).str.lstrip("0")

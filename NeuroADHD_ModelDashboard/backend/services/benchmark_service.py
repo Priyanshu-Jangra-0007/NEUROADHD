@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,8 +18,9 @@ PROJECT_ROOT = WORKSPACE_ROOT / "NeuroADHD"
 RUNS_DIR = BENCHMARK_ROOT / "runs"
 INDEX_FILE = RUNS_DIR / "index.json"
 
-# Active execution process state
-CURRENT_JOB: Dict[str, Any] = {
+# Active execution process state. This dict is mutated in place (never rebound) so that modules
+# which imported it by name (server.py) always observe the live job state.
+_IDLE_JOB: Dict[str, Any] = {
     "status": "idle",
     "job_type": None,
     "target": None,
@@ -26,6 +28,9 @@ CURRENT_JOB: Dict[str, Any] = {
     "log_output": [],
     "error": None
 }
+CURRENT_JOB: Dict[str, Any] = dict(_IDLE_JOB, log_output=[])
+_JOB_LOCK = threading.Lock()
+MAX_LOG_LINES = 500
 
 
 def get_dataset_info() -> Dict[str, Any]:
@@ -107,13 +112,32 @@ def get_all_runs_index() -> List[Dict[str, Any]]:
     return runs_index
 
 
+def _has_report(run_id: str) -> bool:
+    run_dir = RUNS_DIR / run_id
+    return (run_dir / "run_report.json").exists() or (run_dir / "status.json").exists()
+
+
 def get_latest_run_id() -> Optional[str]:
-    runs = get_all_runs_index()
-    return runs[0]["run_id"] if runs else None
+    """Newest run (by created_at) that actually has a loadable report.
+
+    The index is not guaranteed to be sorted, and may contain runs that only hold
+    metrics/models directories; picking those leaves the dashboard empty.
+    """
+    runs = [r for r in get_all_runs_index() if r.get("run_id") and _has_report(r["run_id"])]
+    if not runs:
+        return None
+    runs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    return runs[0]["run_id"]
+
+
+def _safe_run_dir(run_id: str) -> Path:
+    if not run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
+        raise FileNotFoundError(f"Run {run_id} does not exist.")
+    return RUNS_DIR / run_id
 
 
 def load_run_report(run_id: str) -> Dict[str, Any]:
-    run_dir = RUNS_DIR / run_id
+    run_dir = _safe_run_dir(run_id)
     if not run_dir.exists():
         raise FileNotFoundError(f"Run {run_id} does not exist.")
         
@@ -303,32 +327,62 @@ def run_benchmark_subprocess(cmd: List[str], job_type: str, target: str):
         CURRENT_JOB["error"] = str(exc)
 
 
+def _start_job(cmd: List[str], job_type: str, target: str) -> bool:
+    """Atomically claim the single job slot and start the worker thread."""
+    with _JOB_LOCK:
+        if CURRENT_JOB["status"] == "running":
+            return False
+        CURRENT_JOB.clear()
+        CURRENT_JOB.update(
+            status="running",
+            job_type=job_type,
+            target=target,
+            start_time=datetime.now(timezone.utc).isoformat(),
+            log_output=[],
+            error=None,
+        )
+    threading.Thread(target=run_benchmark_subprocess, args=(cmd, job_type, target), daemon=True).start()
+    return True
+
+
 def run_single_model_async(model_name: str) -> bool:
-    if CURRENT_JOB["status"] == "running":
-        return False
-        
     run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
     env_python = BENCHMARK_ROOT / "model_envs" / model_name / "bin" / "python"
     train_script = BENCHMARK_ROOT / "scripts" / "train_model.py"
-    
     cmd = [str(env_python), str(train_script), "--model", model_name, "--run-id", run_id]
-    
-    import threading
-    thread = threading.Thread(target=run_benchmark_subprocess, args=(cmd, "single_model", model_name))
-    thread.start()
-    return True
+    return _start_job(cmd, "single_model", model_name)
 
 
 def run_all_models_async() -> bool:
-    if CURRENT_JOB["status"] == "running":
-        return False
-        
     main_python = WORKSPACE_ROOT / "NeuroADHD/.venv/bin/python"
     master_script = BENCHMARK_ROOT / "scripts" / "run_all_models.py"
-    
     cmd = [str(main_python), str(master_script)]
-    
-    import threading
-    thread = threading.Thread(target=run_benchmark_subprocess, args=(cmd, "run_all", "all_models"))
-    thread.start()
-    return True
+    return _start_job(cmd, "run_all", "all_models")
+
+
+def run_benchmark_subprocess(cmd: List[str], job_type: str, target: str):
+    """Run the job; the caller has already marked CURRENT_JOB as running."""
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            cwd=str(WORKSPACE_ROOT)
+        )
+
+        for line in proc.stdout:
+            log = CURRENT_JOB["log_output"]
+            log.append(line.rstrip())
+            if len(log) > MAX_LOG_LINES:
+                del log[: len(log) - MAX_LOG_LINES]
+
+        proc.wait()
+        if proc.returncode == 0:
+            CURRENT_JOB["status"] = "completed"
+        else:
+            CURRENT_JOB["status"] = "failed"
+            CURRENT_JOB["error"] = f"Subprocess exited with code {proc.returncode}"
+    except Exception as exc:
+        CURRENT_JOB["status"] = "failed"
+        CURRENT_JOB["error"] = str(exc)
