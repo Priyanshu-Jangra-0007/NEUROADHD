@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: NeuroADHD/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r NeuroADHD/requirements.txt
+          pip check
+      - name: Test model, benchmark and dashboard backend
+        run: |
+          pytest NeuroADHD/tests NeuroADHD_ModelBenchmark/tests NeuroADHD_ModelBenchmark/experiments \
+                 NeuroADHD_ModelDashboard/backend/tests -q
+      - name: Test Study 2 / exploratory scripts
+        run: pytest tests -q

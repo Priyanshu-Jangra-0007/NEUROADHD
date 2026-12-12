@@ -36,6 +36,10 @@ from src.features.extract_cc200_connectivity import (
     load_roi_timeseries,
 )
 
+# Pearson correlations from very short series are dominated by noise (with 2 timepoints every
+# edge is exactly +/-1). ADHD-200 scans have >= 50 frames, which the test-suite also asserts.
+MIN_TIMEPOINTS = 50
+
 DEFAULT_PIPELINE = BENCHMARK_ROOT / "results/final_locked/final_preprocessing_pipeline.joblib"
 DEFAULT_MODEL = BENCHMARK_ROOT / "results/final_locked/final_model.joblib"
 
@@ -106,6 +110,12 @@ def predict_single_subject(
 
     # 1. Load and validate raw CC200 ROI time series
     time_by_roi, n_timepoints = load_roi_timeseries(roi_path)
+
+    if n_timepoints < MIN_TIMEPOINTS:
+        raise ValueError(
+            f"Input scan has only {n_timepoints} timepoints; at least {MIN_TIMEPOINTS} are required "
+            "for a meaningful functional-connectivity estimate."
+        )
 
     # 2. Extract 19,900 Fisher-z connectivity features
     z_vector = extract_connectivity_vector(time_by_roi)
@@ -231,8 +241,8 @@ def main():
             print(f"Model Architecture   : {result['model_architecture']}")
             print("----------------------------------------------------------------------")
             print(f"PREDICTED CLASS      : {p['class_label'].upper()} (Class {p['predicted_class']})")
-            print(f"ADHD Risk Probability: {p['adhd_probability'] * 100:.2f}%")
-            print(f"Control Probability  : {p['control_probability'] * 100:.2f}%")
+            print(f"ADHD Model Score     : {p['adhd_probability'] * 100:.2f}%  (uncalibrated; not a probability of diagnosis)")
+            print(f"Control Model Score  : {p['control_probability'] * 100:.2f}%")
             print(f"Classification Score : {p['adhd_probability']:.4f} (Threshold = {p['decision_threshold']})")
             print("----------------------------------------------------------------------")
             if args.output_json:

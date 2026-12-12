@@ -46,14 +46,24 @@ app = FastAPI(
     version="2.0.0"
 )
 
-# Enable CORS for Vite dev server frontend
+# CORS: only the local Vite dev server by default. A wildcard origin would let any website the
+# user visits call state-changing endpoints (/api/run-all, /api/models/*/run) on localhost.
+# Override with NEUROADHD_CORS_ORIGINS="https://a.example,https://b.example".
+_DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("NEUROADHD_CORS_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok"}
 
 
 @app.get("/api/status")
@@ -121,8 +131,14 @@ def get_run_report_detail(run_id: str):
         raise HTTPException(status_code=404, detail=str(err))
 
 
+def _check_run_id(run_id: str) -> None:
+    if run_id in (".", "..") or "/" in run_id or "\\" in run_id:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} does not exist.")
+
+
 @app.get("/api/runs/{run_id}/html")
 def get_run_html_report(run_id: str):
+    _check_run_id(run_id)
     html_path = RUNS_DIR / run_id / "run_report.html"
     if not html_path.exists():
         raise HTTPException(status_code=404, detail=f"HTML report for run {run_id} not found.")
@@ -131,6 +147,7 @@ def get_run_html_report(run_id: str):
 
 @app.get("/api/runs/{run_id}/ai-summary")
 def get_run_ai_summary(run_id: str):
+    _check_run_id(run_id)
     ai_json = RUNS_DIR / run_id / "ai_summary.json"
     if not ai_json.exists():
         raise HTTPException(status_code=404, detail=f"AI summary for run {run_id} not found.")
@@ -263,6 +280,6 @@ def get_sample_subject():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("server:app", host="127.0.0.1", port=8000, reload=True)
 
 

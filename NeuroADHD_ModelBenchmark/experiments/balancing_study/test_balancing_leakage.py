@@ -29,16 +29,28 @@ from imblearn.under_sampling import RandomUnderSampler, NearMiss
 from imblearn.combine import SMOTETomek, SMOTEENN
 
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
 class TestBalancingLeakage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Load dataset
-        data_path = Path("NeuroADHD/data/adhd200/features/cc200/cc200_connectivity_features.csv")
-        df = pd.read_csv(data_path)
-        feature_cols = [c for c in df.columns if c.startswith("ROI_")]
-        cls.X = df[feature_cols].to_numpy()
-        cls.y = df["diagnosis"].to_numpy()
-        
+        data_path = REPO_ROOT / "NeuroADHD/data/adhd200/features/cc200/cc200_connectivity_features.csv"
+        if data_path.is_file():
+            df = pd.read_csv(data_path)
+            feature_cols = [c for c in df.columns if c.startswith("ROI_")]
+            cls.X = df[feature_cols].to_numpy()
+            cls.y = df["diagnosis"].to_numpy()
+        else:
+            # The real feature table is gitignored. Leakage isolation is a property of the
+            # pipeline, not the data, so check it on a synthetic 153-subject table.
+            rng = np.random.RandomState(7)
+            cls.y = np.r_[np.zeros(103, dtype=int), np.ones(50, dtype=int)]
+            cls.X = rng.normal(size=(153, 600))
+            cls.X[cls.y == 1, :20] += 0.8
+            df = cls.X
+
         # Split into training (80%) and held-out (20%)
         np.random.seed(42)
         n = len(df)

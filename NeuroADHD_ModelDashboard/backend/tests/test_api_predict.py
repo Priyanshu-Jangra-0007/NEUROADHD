@@ -1,6 +1,7 @@
 """Automated API integration tests for POST /api/predict/subject."""
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,10 +21,23 @@ class TestPredictSubjectAPI(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(app)
         cls.workspace_root = BACKEND_DIR.parents[1]
-        cls.valid_subject_csv = (
-            cls.workspace_root
-            / "NeuroADHD/data/adhd200/raw/cc200/1017176_session_1/roi_CC200.csv"
-        )
+        real = cls.workspace_root / "NeuroADHD/data/adhd200/raw/cc200/1017176_session_1/roi_CC200.csv"
+        cls._tmp = None
+        if real.is_file():
+            cls.valid_subject_csv = real
+        else:
+            # Raw ADHD-200 data is gitignored; use a synthetic scan on a clean clone.
+            cls._tmp = tempfile.TemporaryDirectory()
+            values = np.random.RandomState(0).normal(size=(200, 120))
+            df = pd.DataFrame(values)
+            df.insert(0, "ROI", np.arange(1, 201))
+            cls.valid_subject_csv = Path(cls._tmp.name) / "roi_CC200.csv"
+            df.to_csv(cls.valid_subject_csv, index=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._tmp is not None:
+            cls._tmp.cleanup()
 
     def test_predict_valid_csv_upload(self):
         """Test successful prediction with a real CC200 ROI time series."""
@@ -120,8 +134,36 @@ class TestPredictSubjectAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 413)
         self.assertIn("exceeds maximum allowed limit", response.json()["detail"])
 
+    def test_predict_too_few_timepoints(self):
+        """A 3-timepoint scan must be rejected with HTTP 400 rather than scored."""
+        df = pd.DataFrame(np.random.RandomState(1).normal(size=(200, 3)))
+        df.insert(0, "ROI", np.arange(1, 201))
+        buf = io.BytesIO(df.to_csv(index=False).encode())
+        response = self.client.post("/api/predict/subject", files={"file": ("roi_CC200.csv", buf, "text/csv")})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("timepoints", response.json()["detail"])
+
+    def test_health_endpoint(self):
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_cors_rejects_foreign_origin_and_allows_local_frontend(self):
+        headers = {"Access-Control-Request-Method": "POST"}
+        evil = self.client.options("/api/run-all", headers={**headers, "Origin": "http://evil.example"})
+        self.assertNotIn("access-control-allow-origin", evil.headers)
+        local = self.client.options("/api/run-all", headers={**headers, "Origin": "http://localhost:5173"})
+        self.assertEqual(local.headers.get("access-control-allow-origin"), "http://localhost:5173")
+
+    def test_run_id_path_traversal_rejected(self):
+        self.assertEqual(self.client.get("/api/runs/..").status_code, 404)
+        self.assertEqual(self.client.get("/api/runs/../html").status_code, 404)
+
     def test_get_sample_subject(self):
         """Test GET /api/predict/sample returns 200 and text/csv content."""
+        sample = self.workspace_root / "NeuroADHD/data/adhd200/raw/cc200/1017176_session_1/roi_CC200.csv"
+        if not sample.is_file():
+            self.skipTest("ADHD-200 raw sample subject is not part of the repository (gitignored)")
         response = self.client.get("/api/predict/sample")
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/csv", response.headers.get("content-type", ""))

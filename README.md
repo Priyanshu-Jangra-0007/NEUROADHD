@@ -29,7 +29,7 @@ The project is structured into three primary packages alongside centralized docu
 │   ├── configs/                   # Benchmark configuration and per-model hyperparameter specs
 │   ├── experiments/               # Balancing study, demographic covariates, and candidate studies
 │   ├── results/final_locked/      # Frozen Balanced Random Forest checkpoint (74,409 bytes)
-│   ├── runs/                      # 26 tracked benchmark runs with metrics and confusion matrices
+│   ├── runs/                      # 20 tracked benchmark runs with metrics and confusion matrices
 │   ├── scripts/                   # Model training, evaluation, and report generators
 │   └── tests/                     # Test-set locking unit tests (enforcing double-gated eval)
 │
@@ -93,7 +93,7 @@ Raw Craddock CC200 ROI average time-series CSVs must be organized by subject dir
 ```text
 NeuroADHD/data/adhd200/raw/cc200/<subject_id>_session_1/roi_CC200.csv
 ```
-Each file must contain $T$ timepoint rows and 200 column headers representing mean BOLD signals per ROI.
+Each file must contain 200 ROI rows (first column is the ROI ID, 1..200 in order) and one column per timepoint (at least 50 timepoints for inference).
 
 ### Rebuilding Features
 To compute the $19,900$ unique pairwise functional connectivity edges ($200 \times 199 / 2$) using the Fisher $z$-transformed Pearson correlation matrix:
